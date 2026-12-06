@@ -81,7 +81,10 @@ export function InspireView({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (
+      (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) ||
+      ((e.metaKey || e.ctrlKey) && e.key === "Enter")
+    ) {
       e.preventDefault();
       const text = draft.trim();
       if (!text || streaming) return;
@@ -281,6 +284,9 @@ export function InspireView({
             </Button>
           )}
         </div>
+        <p className="mt-1 px-1 text-[10px] text-[#62666F]">
+          {dict.chat.sendHint}
+        </p>
       </form>
     </div>
   );

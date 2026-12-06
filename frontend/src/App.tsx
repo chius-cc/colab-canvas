@@ -42,6 +42,50 @@ import { InspireView } from "@/components/assistant/InspireView";
 import { FloatingCopilot } from "@/components/assistant/FloatingCopilot";
 import { AccountView } from "@/components/account/AccountView";
 
+const CHAT_STORAGE_PREFIX = "cc_chat_thread_v1:";
+const MAX_PERSISTED_CHAT = 60;
+const MAX_CONTEXT_CHAT_MESSAGES = 40;
+
+function chatStorageKey(userId: string): string {
+  return `${CHAT_STORAGE_PREFIX}${userId}`;
+}
+
+function loadPersistedChat(userId: string): ChatThreadMessage[] {
+  try {
+    const raw = window.localStorage.getItem(chatStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cleaned: ChatThreadMessage[] = [];
+    for (const item of parsed) {
+      if (
+        item &&
+        typeof item === "object" &&
+        typeof (item as { id?: unknown }).id === "string" &&
+        ((item as { role?: unknown }).role === "user" ||
+          (item as { role?: unknown }).role === "assistant") &&
+        typeof (item as { content?: unknown }).content === "string"
+      ) {
+        const msg = item as ChatThreadMessage;
+        cleaned.push({
+          id: msg.id,
+          role: msg.role,
+          content: msg.content,
+          streaming: false,
+          error: typeof msg.error === "string" ? msg.error : undefined,
+          generatedJobs:
+            msg.generatedJobs && typeof msg.generatedJobs === "object"
+              ? msg.generatedJobs
+              : undefined,
+        });
+      }
+    }
+    return cleaned.slice(-MAX_PERSISTED_CHAT);
+  } catch {
+    return [];
+  }
+}
+
 function parseHashRoute(): AppRoute {
   const raw = window.location.hash.replace(/^#\/?/, "").toLowerCase();
   if (raw === "chat") return "chat";
@@ -86,6 +130,37 @@ export function App() {
   const [chatMessages, setChatMessages] = useState<ChatThreadMessage[]>([]);
   const [chatStreaming, setChatStreaming] = useState(false);
   const chatAbortRef = useRef<AbortController | null>(null);
+  const hydratedChatUserRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.id) {
+      hydratedChatUserRef.current = null;
+      return;
+    }
+    if (hydratedChatUserRef.current !== user.id) {
+      hydratedChatUserRef.current = user.id;
+      setChatMessages(loadPersistedChat(user.id));
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id || hydratedChatUserRef.current !== user.id) return;
+    try {
+      const toStore = chatMessages
+        .slice(-MAX_PERSISTED_CHAT)
+        .map((m) => ({ ...m, streaming: false }));
+      if (toStore.length === 0) {
+        window.localStorage.removeItem(chatStorageKey(user.id));
+      } else {
+        window.localStorage.setItem(
+          chatStorageKey(user.id),
+          JSON.stringify(toStore)
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [chatMessages, user?.id]);
 
   useEffect(() => {
     if (!window.location.hash) {
@@ -357,10 +432,13 @@ export function App() {
         streaming: true,
       };
 
-      const historyPayload = [...chatMessages, userMsg].map((m) => ({
-        role: m.role,
-        content: m.content,
-      }));
+      const historyPayload = [...chatMessages, userMsg]
+        .filter((m) => m.content.trim().length > 0)
+        .slice(-MAX_CONTEXT_CHAT_MESSAGES)
+        .map((m) => ({
+          role: m.role,
+          content: m.content,
+        }));
 
       setChatMessages((prev) => [...prev, userMsg, placeholder]);
       setChatStreaming(true);
@@ -444,6 +522,19 @@ export function App() {
     chatAbortRef.current?.abort();
   }, []);
 
+  const handleClearChat = useCallback(() => {
+    chatAbortRef.current?.abort();
+    setChatStreaming(false);
+    setChatMessages([]);
+    if (user?.id) {
+      try {
+        window.localStorage.removeItem(chatStorageKey(user.id));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [user?.id]);
+
   const buildDraftFromRecipe = useCallback(
     (recipe: CanvasRecipe): StudioDraft => ({
       workflow_id: workflows[0]?.id ?? "anima",
@@ -481,7 +572,10 @@ export function App() {
       if (!user) return;
       const wf = workflows[0];
       const allowedGpus = sanitizeGpuTiers(user.allowed_gpus);
-      const gpuType = allowedGpus[0] ?? "L4";
+      const gpuType =
+        studioContext?.gpu_type && allowedGpus.includes(studioContext.gpu_type)
+          ? studioContext.gpu_type
+          : allowedGpus[0] ?? "L4";
 
       const requestedVar = recipe.variant ?? wf?.default_variant ?? "turbo";
       const spec = wf?.variants[requestedVar];
@@ -663,7 +757,7 @@ export function App() {
               jobs={jobs}
               onSendMessage={sendChatMessage}
               onStopStreaming={stopChatStreaming}
-              onClearChat={() => setChatMessages([])}
+              onClearChat={handleClearChat}
               onApplyRecipeToStudio={(r) => handleApplyRecipeFromChat(r, true)}
               onGenerateFromRecipe={handleGenerateFromRecipe}
               onCancelJob={handleCancelJob}
@@ -746,6 +840,7 @@ export function App() {
             jobs={jobs}
             onSendMessage={sendChatMessage}
             onStopStreaming={stopChatStreaming}
+            onClearChat={handleClearChat}
             onApplyRecipeToStudio={(r) =>
               handleApplyRecipeFromChat(r, route !== "studio")
             }

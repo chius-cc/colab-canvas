@@ -8,6 +8,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import { useI18n } from "@/i18n";
@@ -36,6 +37,7 @@ interface FloatingCopilotProps {
   jobs: JobRecord[];
   onSendMessage: (text: string, mode?: AssistantChatMode) => Promise<void>;
   onStopStreaming: () => void;
+  onClearChat: () => void;
   onApplyRecipeToStudio: (recipe: CanvasRecipe) => void;
   onGenerateFromRecipe: (
     messageId: string,
@@ -59,6 +61,7 @@ export function FloatingCopilot({
   jobs,
   onSendMessage,
   onStopStreaming,
+  onClearChat,
   onApplyRecipeToStudio,
   onGenerateFromRecipe,
   onCancelJob,
@@ -89,7 +92,10 @@ export function FloatingCopilot({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (
+      (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) ||
+      ((e.metaKey || e.ctrlKey) && e.key === "Enter")
+    ) {
       e.preventDefault();
       const text = draft.trim();
       if (!text || streaming) return;
@@ -127,6 +133,18 @@ export function FloatingCopilot({
           </span>
         </div>
         <div className="flex items-center gap-1">
+          {messages.length > 0 && (
+            <button
+              type="button"
+              disabled={streaming}
+              title={dict.chat.clearThread}
+              aria-label={dict.chat.clearThread}
+              onClick={onClearChat}
+              className="rounded p-1.5 text-[#62666F] hover:bg-[#F2EFE9] hover:text-[#1A1D24] disabled:opacity-40"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             title={dict.chat.expandToInspire}

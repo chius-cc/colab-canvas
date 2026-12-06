@@ -588,3 +588,125 @@ async def test_booting_cancel_live_stage_and_503_failure(tmp_path) -> None:
         j3 = (await client.get("/api/jobs?limit=1")).json()["jobs"][0]["id"]
         await app.state.db.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (j3,))
         assert (await client.post(f"/api/jobs/{j3}/cancel")).status_code == 409
+
+
+async def test_cancel_during_file_sync_and_emergency_stop_sse_event(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+        worker_idle_timeout_seconds=900,
+    )
+
+    class HookGateway(FakeWorkerGateway):
+        def __init__(self, ssh_dir: Path) -> None:
+            super().__init__(ssh_dir)
+            self.on_kernel_call: Any = None
+
+        async def exec_in_kernel(
+            self, session: AssignedSession, code: str, *, timeout: float = 600.0
+        ) -> str:
+            res = await super().exec_in_kernel(session, code, timeout=timeout)
+            if self.on_kernel_call is not None:
+                await self.on_kernel_call(len(self.kernel_calls))
+            return res
+
+    gw = HookGateway(ssh_dir=tmp_path / "data" / "ssh")
+    gw.mode_by_token["rtoken-ok"] = "ok"
+    fake_comfy = FakeComfyClient(make_png_bytes(128, 128))
+    app = create_app(
+        settings,
+        colab_gateway=gw,
+        comfy_client_factory=lambda _url: fake_comfy,
+        tunnel_factory=lambda **kw: FakeTunnel(**kw),
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await client.post(
+            "/api/auth/login",
+            json={"identifier": "admin@example.com", "password": "adminpassword123"},
+        )
+        await client.post(
+            "/api/pool/accounts",
+            json={"label": "Primary", "adc_json": _sample_adc("ok")},
+        )
+        lora_resp = await client.post(
+            "/api/loras",
+            json={
+                "name": "Style LoRA",
+                "source_type": "hf",
+                "source_url": "https://huggingface.co/example/style.safetensors",
+                "filename": "style_lora.safetensors",
+                "default_weight": 0.75,
+                "trigger_words": "style_tag",
+            },
+        )
+        lora_id = lora_resp.json()["lora"]["id"]
+
+        # Job 1 warms up the worker (base weights cached)
+        r1 = await client.post(
+            "/api/jobs",
+            json={"workflow_id": "anima", "variant": "turbo", "prompt": "warmup"},
+        )
+        assert r1.status_code == 202
+        assert await app.state.worker_manager.process_next_job_once() is True
+        assert len(fake_comfy.submitted_graphs) == 1
+
+        # Job 2 requires uncached LoRA -> cancelled mid-_ensure_job_files_on_vm
+        r2 = await client.post(
+            "/api/jobs",
+            json={
+                "workflow_id": "anima",
+                "variant": "turbo",
+                "prompt": "cancel me mid sync",
+                "lora_ids": [{"id": lora_id, "strength": 0.75}],
+            },
+        )
+        j2_id = r2.json()["job"]["id"]
+
+        async def _cancel_on_second_exec(call_num: int) -> None:
+            if call_num == 2:
+                await client.post(f"/api/jobs/{j2_id}/cancel")
+
+        gw.on_kernel_call = _cancel_on_second_exec
+        assert await app.state.worker_manager.process_next_job_once() is True
+
+        # Must NOT have submitted j2 to ComfyUI or flipped status to running
+        assert len(fake_comfy.submitted_graphs) == 1
+        j2_final = (await client.get(f"/api/jobs/{j2_id}")).json()["job"]
+        assert j2_final["status"] == "cancelled"
+
+        # Emergency stop publishes job.updated(status='failed') for interrupted booting/running jobs
+        workers = (await client.get("/api/pool/workers")).json()["workers"]
+        w_id = workers[0]["id"]
+        r3 = await client.post(
+            "/api/jobs",
+            json={"workflow_id": "anima", "variant": "turbo", "prompt": "interrupted"},
+        )
+        j3_id = r3.json()["job"]["id"]
+        await app.state.db.execute(
+            "UPDATE jobs SET worker_id = ?, status = 'running' WHERE id = ?",
+            (w_id, j3_id),
+        )
+        stop_resp = await client.post(f"/api/pool/workers/{w_id}/stop")
+        assert stop_resp.status_code == 200
+
+        j3_final = (await client.get(f"/api/jobs/{j3_id}")).json()["job"]
+        assert j3_final["status"] == "failed"
+        assert j3_final["error_msg"] == "Worker stopped by admin"
+
+        stop_events = [
+            ev
+            for ev in app.state.events._buffer
+            if ev.event_type == "job.updated"
+            and ev.data.get("job_id") == j3_id
+            and ev.data.get("status") == "failed"
+        ]
+        assert len(stop_events) >= 1
+        assert stop_events[-1].data["error"] == "Worker stopped by admin"

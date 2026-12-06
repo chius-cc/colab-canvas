@@ -69,6 +69,7 @@ async def list_images(
     mine: bool = False,
     variant: str | None = None,
     favorite: bool = False,
+    q: str | None = Query(default=None, max_length=200),
     user: UserRecord = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> dict:
@@ -82,9 +83,27 @@ async def list_images(
         params.append(variant.strip())
     if favorite:
         clauses.append("i.is_favorite = 1")
+    search_term = q.strip() if q else ""
+    if search_term:
+        escaped = (
+            search_term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        pattern = f"%{escaped.lower()}%"
+        clauses.append(
+            "(LOWER(i.meta_json) LIKE ? ESCAPE '\\' OR LOWER(u.username) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pattern, pattern])
 
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    count_row = await db.fetchone(f"SELECT COUNT(*) AS cnt FROM images i {where_sql}", params)
+    count_row = await db.fetchone(
+        f"""
+        SELECT COUNT(*) AS cnt
+        FROM images i
+        JOIN users u ON u.id = i.user_id
+        {where_sql}
+        """,
+        params,
+    )
     total = int(count_row["cnt"]) if count_row else 0
 
     rows = await db.fetchall(

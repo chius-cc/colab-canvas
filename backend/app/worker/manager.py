@@ -691,6 +691,24 @@ class WorkerManager:
                 user_id=user_id,
             )
 
+            # Re-verify job was not cancelled during download before submitting to ComfyUI
+            fresh_after_files = await self.db.fetchone(
+                "SELECT status FROM jobs WHERE id = ?", (job_id,)
+            )
+            if fresh_after_files is None or fresh_after_files["status"] == "cancelled":
+                return True
+
+            cur_running = await self.db.execute(
+                """
+                UPDATE jobs
+                SET worker_id = ?, status = 'running'
+                WHERE id = ? AND status = 'booting'
+                """,
+                (worker.worker_id, job_id),
+            )
+            if cur_running.rowcount != 1:
+                return True
+
             seed = int(params.get("seed") or random.randint(1, 2**31 - 1))
             graph = self.workflows.render_prompt_graph(
                 workflow_id=workflow_id,
@@ -713,12 +731,8 @@ class WorkerManager:
             client_id = str(uuid.uuid4())
             prompt_id = await worker.comfy.submit_prompt(graph, client_id)
             await self.db.execute(
-                """
-                UPDATE jobs
-                SET worker_id = ?, status = 'running', comfy_prompt_id = ?
-                WHERE id = ?
-                """,
-                (worker.worker_id, prompt_id, job_id),
+                "UPDATE jobs SET comfy_prompt_id = ? WHERE id = ?",
+                (prompt_id, job_id),
             )
             await self._set_job_stage(
                 job_id,
@@ -872,6 +886,14 @@ class WorkerManager:
                 )
 
             now_iso = datetime.now(UTC).isoformat()
+            affected_jobs = await self.db.fetchall(
+                """
+                SELECT id, user_id
+                FROM jobs
+                WHERE worker_id = ? AND status IN ('booting', 'running')
+                """,
+                (worker_id,),
+            )
             await self.db.execute(
                 """
                 UPDATE jobs
@@ -880,6 +902,20 @@ class WorkerManager:
                 """,
                 (now_iso, worker_id),
             )
+            for j in affected_jobs:
+                jid = str(j["id"])
+                self._job_stages.pop(jid, None)
+                await self.events.publish(
+                    "job.updated",
+                    {
+                        "job_id": jid,
+                        "status": "failed",
+                        "error": "Worker stopped by admin",
+                        "stage": None,
+                        "stage_detail": None,
+                    },
+                    user_id=str(j["user_id"]),
+                )
 
         updated = await self.db.fetchone("SELECT * FROM workers WHERE id = ?", (worker_id,))
         assert updated is not None

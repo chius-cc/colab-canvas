@@ -183,6 +183,7 @@ export const imagesApi = {
     mine?: boolean;
     variant?: string;
     favorite?: boolean;
+    q?: string;
   }) => {
     const qs = new URLSearchParams();
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
@@ -190,6 +191,7 @@ export const imagesApi = {
     if (params?.mine !== undefined) qs.set("mine", String(params.mine));
     if (params?.variant) qs.set("variant", params.variant);
     if (params?.favorite !== undefined) qs.set("favorite", String(params.favorite));
+    if (params?.q?.trim()) qs.set("q", params.q.trim());
     const q = qs.toString();
     return apiFetch<ImageListResponse>(`/api/images${q ? `?${q}` : ""}`);
   },

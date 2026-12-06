@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -8,6 +9,7 @@ import {
 } from "react";
 import {
   AlertCircle,
+  Ban,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -16,11 +18,13 @@ import {
   ExternalLink,
   Info,
   Loader2,
+  Maximize2,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  X,
   XCircle,
 } from "lucide-react";
 import { interpolate, useI18n } from "@/i18n";
@@ -42,6 +46,12 @@ import {
 } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -96,6 +106,54 @@ function AspectGlyph({ w, h }: { w: number; h: number }) {
   );
 }
 
+const STUDIO_DRAFT_PREFIX = "cc_studio_draft_v1:";
+
+interface PersistedStudioDraft {
+  workflowId: string;
+  variant: string;
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  cfg: number;
+  samplerName: string;
+  scheduler: string;
+  seedInput: string;
+  batchSize: number;
+  gpuType: GpuTier;
+  selectedLoras: LoraInput[];
+}
+
+function draftStorageKey(userId: string): string {
+  return `${STUDIO_DRAFT_PREFIX}${userId}`;
+}
+
+function readStoredDraft(userId: string): Partial<PersistedStudioDraft> | null {
+  try {
+    const raw = window.localStorage.getItem(draftStorageKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object"
+      ? (parsed as Partial<PersistedStudioDraft>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function clampSnapDimension(
+  raw: string | number,
+  fallback: number,
+  bounds: WorkflowManifest["bounds"]
+): number {
+  const num = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(num) || num <= 0) return fallback;
+  const step = Math.max(1, bounds.dimension_step || 64);
+  const snapped = Math.round(num / step) * step;
+  return Math.min(bounds.max_dimension, Math.max(bounds.min_dimension, snapped));
+}
+
 export function StudioView({
   user,
   workflows,
@@ -148,6 +206,8 @@ export function StudioView({
   const [negativePrompt, setNegativePrompt] = useState("");
   const [width, setWidth] = useState(1024);
   const [height, setHeight] = useState(1024);
+  const [widthText, setWidthText] = useState("1024");
+  const [heightText, setHeightText] = useState("1024");
   const [steps, setSteps] = useState(10);
   const [cfg, setCfg] = useState(1.0);
   const [samplerName, setSamplerName] = useState("euler");
@@ -160,12 +220,22 @@ export function StudioView({
 
   const [paramsOpen, setParamsOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
   const [jobScope, setJobScope] = useState<"mine" | "all">("mine");
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [previewImageId, setPreviewImageId] = useState<string | null>(null);
   const [initializedKey, setInitializedKey] = useState("");
+  const hydratedUserRef = useRef<string | null>(null);
+
+  const setDimensions = useCallback((nextW: number, nextH: number) => {
+    setWidth(nextW);
+    setWidthText(String(nextW));
+    setHeight(nextH);
+    setHeightText(String(nextH));
+  }, []);
 
   useEffect(() => {
     if (!workflow && workflows.length > 0) {
@@ -179,35 +249,179 @@ export function StudioView({
     }
   }, [allowedGpus, gpuType]);
 
-  // Initialize variant defaults once when workflows load
+  // Hydrate persisted Studio draft (or workflow defaults) once per user/mount
   useEffect(() => {
     if (!workflow || pendingDraft) return;
-    const validKey = visibleVariants.some(([k]) => k === variant)
-      ? variant
-      : workflow.default_variant in workflow.variants &&
-        (user.role === "admin" || !workflow.variants[workflow.default_variant].admin_only)
-      ? workflow.default_variant
-      : visibleVariants[0]?.[0];
-
-    if (!validKey) return;
-    if (validKey !== variant) {
-      setVariant(validKey);
+    if (hydratedUserRef.current === user.id && initializedKey !== "") {
+      const validKey = visibleVariants.some(([k]) => k === variant)
+        ? variant
+        : visibleVariants[0]?.[0];
+      if (validKey && validKey !== variant) {
+        setVariant(validKey);
+      }
+      return;
     }
-    if (initializedKey === "") {
-      const defaults = workflow.variants[validKey].defaults;
+
+    const saved = readStoredDraft(user.id);
+    const targetWf =
+      (saved?.workflowId &&
+        workflows.find((w) => w.id === saved.workflowId)) ||
+      workflow;
+    if (targetWf.id !== workflow.id) {
+      setWorkflowId(targetWf.id);
+    }
+
+    const wfVariants = Object.entries(targetWf.variants).filter(
+      ([, spec]) => user.role === "admin" || !spec.admin_only
+    );
+    const savedVarOk =
+      saved?.variant && wfVariants.some(([k]) => k === saved.variant);
+    const resolvedVar = savedVarOk
+      ? (saved!.variant as string)
+      : targetWf.default_variant in targetWf.variants &&
+        (user.role === "admin" ||
+          !targetWf.variants[targetWf.default_variant].admin_only)
+      ? targetWf.default_variant
+      : wfVariants[0]?.[0] ?? "turbo";
+
+    setVariant(resolvedVar);
+    const defaults = targetWf.variants[resolvedVar]?.defaults;
+    const b = targetWf.bounds;
+    const preset = targetWf.resolution_presets[0];
+
+    if (saved) {
+      setPrompt(typeof saved.prompt === "string" ? saved.prompt : "");
+      setNegativePrompt(
+        typeof saved.negativePrompt === "string"
+          ? saved.negativePrompt
+          : defaults?.negative_prompt ?? ""
+      );
+      const nextW =
+        typeof saved.width === "number"
+          ? clampSnapDimension(saved.width, preset?.width ?? 1024, b)
+          : preset?.width ?? 1024;
+      const nextH =
+        typeof saved.height === "number"
+          ? clampSnapDimension(saved.height, preset?.height ?? 1024, b)
+          : preset?.height ?? 1024;
+      setDimensions(nextW, nextH);
+      setSteps(
+        typeof saved.steps === "number" && Number.isFinite(saved.steps)
+          ? Math.min(b.max_steps, Math.max(b.min_steps, Math.round(saved.steps)))
+          : defaults?.steps ?? 10
+      );
+      setCfg(
+        typeof saved.cfg === "number" && Number.isFinite(saved.cfg)
+          ? Math.min(b.max_cfg, Math.max(b.min_cfg, saved.cfg))
+          : defaults?.cfg ?? 1.0
+      );
+      setSamplerName(
+        saved.samplerName && b.allowed_samplers.includes(saved.samplerName)
+          ? saved.samplerName
+          : defaults?.sampler_name ?? "euler"
+      );
+      setScheduler(
+        saved.scheduler && b.allowed_schedulers.includes(saved.scheduler)
+          ? saved.scheduler
+          : defaults?.scheduler ?? "simple"
+      );
+      setSeedInput(typeof saved.seedInput === "string" ? saved.seedInput : "");
+      setBatchSize(
+        typeof saved.batchSize === "number" && Number.isFinite(saved.batchSize)
+          ? Math.min(b.max_batch_size, Math.max(1, Math.round(saved.batchSize)))
+          : 1
+      );
+      if (saved.gpuType && allowedGpus.includes(saved.gpuType)) {
+        setGpuType(saved.gpuType);
+      }
+      if (Array.isArray(saved.selectedLoras)) {
+        const validLoras = saved.selectedLoras
+          .filter(
+            (item) =>
+              item &&
+              typeof item.id === "string" &&
+              loras.some((l) => l.id === item.id) &&
+              typeof item.strength === "number" &&
+              Number.isFinite(item.strength)
+          )
+          .slice(0, targetWf.max_loras);
+        setSelectedLoras(validLoras);
+      }
+    } else if (defaults) {
       setSteps(defaults.steps);
       setCfg(defaults.cfg);
       setSamplerName(defaults.sampler_name);
       setScheduler(defaults.scheduler);
       setNegativePrompt(defaults.negative_prompt);
-      const preset = workflow.resolution_presets[0];
       if (preset) {
-        setWidth(preset.width);
-        setHeight(preset.height);
+        setDimensions(preset.width, preset.height);
       }
-      setInitializedKey(`${workflow.id}:${validKey}`);
     }
-  }, [workflow, variant, visibleVariants, user.role, initializedKey, pendingDraft]);
+
+    hydratedUserRef.current = user.id;
+    setInitializedKey(`${targetWf.id}:${resolvedVar}`);
+  }, [
+    user.id,
+    user.role,
+    workflow,
+    workflows,
+    variant,
+    visibleVariants,
+    initializedKey,
+    pendingDraft,
+    allowedGpus,
+    loras,
+    setDimensions,
+  ]);
+
+  // Persist Studio draft per user
+  useEffect(() => {
+    if (!workflow || hydratedUserRef.current !== user.id || !initializedKey) {
+      return;
+    }
+    try {
+      const payload: PersistedStudioDraft = {
+        workflowId,
+        variant,
+        prompt,
+        negativePrompt,
+        width,
+        height,
+        steps,
+        cfg,
+        samplerName,
+        scheduler,
+        seedInput,
+        batchSize,
+        gpuType,
+        selectedLoras,
+      };
+      window.localStorage.setItem(
+        draftStorageKey(user.id),
+        JSON.stringify(payload)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }, [
+    user.id,
+    workflow,
+    initializedKey,
+    workflowId,
+    variant,
+    prompt,
+    negativePrompt,
+    width,
+    height,
+    steps,
+    cfg,
+    samplerName,
+    scheduler,
+    seedInput,
+    batchSize,
+    gpuType,
+    selectedLoras,
+  ]);
 
   // Apply Remix or Copilot Recipe draft
   useEffect(() => {
@@ -230,6 +444,7 @@ export function StudioView({
     const defaults = targetWf.variants[resolvedVariant]?.defaults;
     setVariant(resolvedVariant);
     setInitializedKey(`${targetWf.id}:${resolvedVariant}`);
+    hydratedUserRef.current = user.id;
 
     setPrompt(pendingDraft.prompt);
     setNegativePrompt(
@@ -237,16 +452,13 @@ export function StudioView({
     );
 
     const b = targetWf.bounds;
-    if (pendingDraft.width) {
-      setWidth(
-        Math.min(b.max_dimension, Math.max(b.min_dimension, pendingDraft.width))
-      );
-    }
-    if (pendingDraft.height) {
-      setHeight(
-        Math.min(b.max_dimension, Math.max(b.min_dimension, pendingDraft.height))
-      );
-    }
+    const nextW = pendingDraft.width
+      ? clampSnapDimension(pendingDraft.width, width, b)
+      : width;
+    const nextH = pendingDraft.height
+      ? clampSnapDimension(pendingDraft.height, height, b)
+      : height;
+    setDimensions(nextW, nextH);
     setSteps(
       pendingDraft.steps !== undefined
         ? Math.min(b.max_steps, Math.max(b.min_steps, pendingDraft.steps))
@@ -320,8 +532,12 @@ export function StudioView({
     workflow,
     workflows,
     loras,
+    user.id,
     user.role,
     allowedGpus,
+    width,
+    height,
+    setDimensions,
     dict.studio.remixLoaded,
     dict.studio.remixFallback,
     onConsumeDraft,
@@ -425,6 +641,10 @@ export function StudioView({
       parsedSeed = n;
     }
 
+    const finalW = clampSnapDimension(widthText, width, workflow.bounds);
+    const finalH = clampSnapDimension(heightText, height, workflow.bounds);
+    setDimensions(finalW, finalH);
+
     setSubmitting(true);
     try {
       const res = await jobsApi.submit({
@@ -432,8 +652,8 @@ export function StudioView({
         variant,
         prompt: cleanPrompt,
         negative_prompt: negativePrompt.trim() ? negativePrompt : null,
-        width,
-        height,
+        width: finalW,
+        height: finalH,
         batch_size: batchSize,
         steps,
         cfg,
@@ -449,6 +669,131 @@ export function StudioView({
       setSubmitError(err instanceof ApiError ? err.detail : "Submit failed");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleReuseJobParams = (job: JobRecord) => {
+    const targetWf =
+      workflows.find((w) => w.id === job.workflow_id) ?? workflow;
+    if (!targetWf) return;
+    const spec = targetWf.variants[job.variant];
+    const canUse = Boolean(spec) && (user.role === "admin" || !spec.admin_only);
+    const fallbackVar =
+      Object.entries(targetWf.variants).find(
+        ([, v]) => user.role === "admin" || !v.admin_only
+      )?.[0] ?? targetWf.default_variant;
+    const resolvedVar = canUse ? job.variant : fallbackVar;
+    const defaults = targetWf.variants[resolvedVar]?.defaults;
+    const b = targetWf.bounds;
+
+    setWorkflowId(targetWf.id);
+    setVariant(resolvedVar);
+    setPrompt(job.params.prompt ?? "");
+    setNegativePrompt(
+      job.params.negative_prompt ?? defaults?.negative_prompt ?? ""
+    );
+    setDimensions(
+      clampSnapDimension(job.params.width ?? 1024, 1024, b),
+      clampSnapDimension(job.params.height ?? 1024, 1024, b)
+    );
+    setSteps(
+      job.params.steps !== undefined && job.params.steps !== null
+        ? Math.min(b.max_steps, Math.max(b.min_steps, job.params.steps))
+        : defaults?.steps ?? 10
+    );
+    setCfg(
+      job.params.cfg !== undefined && job.params.cfg !== null
+        ? Math.min(b.max_cfg, Math.max(b.min_cfg, job.params.cfg))
+        : defaults?.cfg ?? 1.0
+    );
+    if (
+      job.params.sampler_name &&
+      b.allowed_samplers.includes(job.params.sampler_name)
+    ) {
+      setSamplerName(job.params.sampler_name);
+    } else if (defaults) {
+      setSamplerName(defaults.sampler_name);
+    }
+    if (
+      job.params.scheduler &&
+      b.allowed_schedulers.includes(job.params.scheduler)
+    ) {
+      setScheduler(job.params.scheduler);
+    } else if (defaults) {
+      setScheduler(defaults.scheduler);
+    }
+    setSeedInput(
+      job.params.seed !== undefined && job.params.seed !== null
+        ? String(job.params.seed)
+        : ""
+    );
+    setBatchSize(
+      Math.min(b.max_batch_size, Math.max(1, job.params.batch_size || 1))
+    );
+    const matchedLoras: LoraInput[] = [];
+    for (const item of job.params.loras ?? []) {
+      const found =
+        loras.find((l) => l.id === item.id) ??
+        loras.find((l) => l.filename === item.filename);
+      if (found && !matchedLoras.some((m) => m.id === found.id)) {
+        matchedLoras.push({ id: found.id, strength: item.strength ?? 0.8 });
+      }
+    }
+    setSelectedLoras(matchedLoras.slice(0, targetWf.max_loras));
+    const upperGpu = (job.params.gpu_type || "L4").toUpperCase();
+    const matchedGpu = allowedGpus.find((g) => g === upperGpu);
+    if (matchedGpu) setGpuType(matchedGpu);
+    setSubmitError(null);
+    promptRef.current?.focus();
+  };
+
+  const handleRetryJob = async (job: JobRecord) => {
+    const targetWf =
+      workflows.find((w) => w.id === job.workflow_id) ?? workflow;
+    if (!targetWf) return;
+    const spec = targetWf.variants[job.variant];
+    const canUse = Boolean(spec) && (user.role === "admin" || !spec.admin_only);
+    const fallbackVar =
+      Object.entries(targetWf.variants).find(
+        ([, v]) => user.role === "admin" || !v.admin_only
+      )?.[0] ?? targetWf.default_variant;
+    const resolvedVar = canUse ? job.variant : fallbackVar;
+    const upperGpu = (job.params.gpu_type || "L4").toUpperCase();
+    const resolvedGpu = allowedGpus.find((g) => g === upperGpu) ?? allowedGpus[0] ?? "L4";
+    const b = targetWf.bounds;
+    const validLoras = (job.params.loras ?? [])
+      .filter((item) => loras.some((l) => l.id === item.id))
+      .slice(0, targetWf.max_loras)
+      .map((item) => ({ id: item.id, strength: item.strength ?? 0.8 }));
+
+    setSubmitError(null);
+    setRetryingId(job.id);
+    try {
+      const res = await jobsApi.submit({
+        workflow_id: targetWf.id,
+        variant: resolvedVar,
+        prompt: job.params.prompt,
+        negative_prompt: job.params.negative_prompt ?? null,
+        width: clampSnapDimension(job.params.width ?? 1024, 1024, b),
+        height: clampSnapDimension(job.params.height ?? 1024, 1024, b),
+        batch_size: Math.min(
+          b.max_batch_size,
+          Math.max(1, job.params.batch_size || 1)
+        ),
+        steps: job.params.steps ?? null,
+        cfg: job.params.cfg ?? null,
+        sampler_name: job.params.sampler_name ?? null,
+        scheduler: job.params.scheduler ?? null,
+        seed: job.params.seed ?? null,
+        lora_ids: validLoras,
+        gpu_type: resolvedGpu,
+      });
+      onJobSubmitted(res.job);
+      setSelectedJobId(res.job.id);
+    } catch (err) {
+      setSubmitError(err instanceof ApiError ? err.detail : "Submit failed");
+    } finally {
+      setRetryingId(null);
     }
   };
 
@@ -534,8 +879,20 @@ export function StudioView({
     switch (focusedJob.status) {
       case "queued":
         return 0;
-      case "booting":
+      case "booting": {
+        const st = focusedJob.stage;
+        if (
+          st === "bootstrapping" ||
+          st === "tunneling" ||
+          st === "loading_files"
+        ) {
+          return 2;
+        }
+        if (st === "assigning" || st === "assign_retry") {
+          return 1;
+        }
         return activeManagedWorker?.status === "bootstrapping" ? 2 : 1;
+      }
       case "running":
         return 3;
       case "completed":
@@ -614,15 +971,31 @@ export function StudioView({
                   </Tooltip>
                 )}
               </div>
-              {activeVariantSpec?.defaults.positive_prefix && (
-                <button
-                  type="button"
-                  onClick={handleInsertPrefix}
-                  className="text-[11px] font-medium text-[#3E5C76] hover:underline"
-                >
-                  {dict.studio.addQualityPrefix}
-                </button>
-              )}
+              <div className="flex items-center gap-2.5">
+                {activeVariantSpec?.defaults.positive_prefix && (
+                  <button
+                    type="button"
+                    onClick={handleInsertPrefix}
+                    className="text-[11px] font-medium text-[#3E5C76] hover:underline"
+                  >
+                    {dict.studio.addQualityPrefix}
+                  </button>
+                )}
+                {prompt.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrompt("");
+                      setSubmitError(null);
+                      promptRef.current?.focus();
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[11px] text-[#62666F] hover:text-[#B43B2E]"
+                  >
+                    <X className="h-3 w-3" />
+                    {dict.studio.clearPrompt}
+                  </button>
+                )}
+              </div>
             </div>
 
             <Textarea
@@ -697,8 +1070,7 @@ export function StudioView({
                         <button
                           type="button"
                           onClick={() => {
-                            setWidth(preset.width);
-                            setHeight(preset.height);
+                            setDimensions(preset.width, preset.height);
                           }}
                           className={cn(
                             "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono text-xs transition-colors tabular-nums",
@@ -791,13 +1163,24 @@ export function StudioView({
                         min={workflow.bounds.min_dimension}
                         max={workflow.bounds.max_dimension}
                         step={workflow.bounds.dimension_step}
-                        value={width}
-                        onChange={(e) =>
-                          setWidth(
-                            Number(e.target.value) ||
-                              workflow.bounds.min_dimension
-                          )
-                        }
+                        value={widthText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setWidthText(raw);
+                          const num = Number(raw);
+                          if (raw.trim() !== "" && Number.isFinite(num) && num > 0) {
+                            setWidth(Math.round(num));
+                          }
+                        }}
+                        onBlur={() => {
+                          const snapped = clampSnapDimension(
+                            widthText,
+                            width,
+                            workflow.bounds
+                          );
+                          setWidth(snapped);
+                          setWidthText(String(snapped));
+                        }}
                         className="h-8 font-mono text-xs tabular-nums"
                       />
                     </div>
@@ -811,13 +1194,24 @@ export function StudioView({
                         min={workflow.bounds.min_dimension}
                         max={workflow.bounds.max_dimension}
                         step={workflow.bounds.dimension_step}
-                        value={height}
-                        onChange={(e) =>
-                          setHeight(
-                            Number(e.target.value) ||
-                              workflow.bounds.min_dimension
-                          )
-                        }
+                        value={heightText}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setHeightText(raw);
+                          const num = Number(raw);
+                          if (raw.trim() !== "" && Number.isFinite(num) && num > 0) {
+                            setHeight(Math.round(num));
+                          }
+                        }}
+                        onBlur={() => {
+                          const snapped = clampSnapDimension(
+                            heightText,
+                            height,
+                            workflow.bounds
+                          );
+                          setHeight(snapped);
+                          setHeightText(String(snapped));
+                        }}
                         className="h-8 font-mono text-xs tabular-nums"
                       />
                     </div>
@@ -1288,6 +1682,19 @@ export function StudioView({
                 <span className="font-mono text-xs font-medium text-[#1A1D24] tabular-nums">
                   {Math.round(focusedJob.progress * 100)}%
                 </span>
+                {(focusedJob.status === "completed" ||
+                  focusedJob.status === "failed" ||
+                  focusedJob.status === "cancelled") && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleReuseJobParams(focusedJob)}
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    {dict.studio.reuseParams}
+                  </Button>
+                )}
                 {(focusedJob.status === "queued" ||
                   focusedJob.status === "booting") &&
                   (focusedJob.user_id === user.id || user.role === "admin") && (
@@ -1372,11 +1779,23 @@ export function StudioView({
                           key={imgId}
                           className="overflow-hidden rounded-lg border border-[#E5E0D6] bg-[#F2EFE9]"
                         >
-                          <img
-                            src={`/api/images/${imgId}/original`}
-                            alt={focusedJob.params.prompt}
-                            className="max-h-[580px] w-full object-contain mx-auto"
-                          />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImageId(imgId)}
+                            title={dict.studio.zoomPreview}
+                            aria-label={dict.studio.zoomPreview}
+                            className="group/img relative block w-full cursor-zoom-in focus:outline-none"
+                          >
+                            <img
+                              src={`/api/images/${imgId}/original`}
+                              alt={focusedJob.params.prompt}
+                              className="max-h-[580px] w-full object-contain mx-auto"
+                            />
+                            <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-[#1A1D24]/65 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover/img:opacity-100">
+                              <Maximize2 className="h-3 w-3" />
+                              {dict.studio.zoomPreview}
+                            </span>
+                          </button>
                           <div className="flex items-center justify-between border-t border-[#E5E0D6] bg-[#FFFFFF] px-3.5 py-2 text-xs">
                             <span className="font-mono text-[#62666F] tabular-nums">
                               seed {focusedJob.params.seed}
@@ -1402,6 +1821,49 @@ export function StudioView({
                           </div>
                         </div>
                       ))}
+                    </div>
+                  </div>
+                ) : focusedJob.status === "failed" ||
+                  focusedJob.status === "cancelled" ? (
+                  <div className="flex min-h-[420px] flex-col items-center justify-center rounded-lg border border-dashed border-[#D4CEC2] bg-[#FAF8F4] p-8 text-center">
+                    {focusedJob.status === "failed" ? (
+                      <XCircle className="h-7 w-7 text-[#B43B2E]" />
+                    ) : (
+                      <Ban className="h-7 w-7 text-[#62666F]" />
+                    )}
+                    <p className="mt-3 text-sm font-medium text-[#1A1D24]">
+                      {focusedJob.status === "failed"
+                        ? dict.studio.failedHint
+                        : dict.studio.cancelledHint}
+                    </p>
+                    <p className="mt-1.5 max-w-md text-xs text-[#62666F] line-clamp-2">
+                      {focusedJob.params.prompt}
+                    </p>
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                      <Button
+                        size="sm"
+                        disabled={
+                          retryingId === focusedJob.id ||
+                          queueFull ||
+                          remainingQuota < (focusedJob.params.batch_size || 1)
+                        }
+                        onClick={() => void handleRetryJob(focusedJob)}
+                      >
+                        {retryingId === focusedJob.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        )}
+                        {dict.studio.retryJob}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleReuseJobParams(focusedJob)}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        {dict.studio.reuseParams}
+                      </Button>
                     </div>
                   </div>
                 ) : (
@@ -1462,6 +1924,32 @@ export function StudioView({
           </div>
         </div>
       </div>
+      {/* Full-size Preview Modal */}
+      <Dialog
+        open={previewImageId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewImageId(null);
+        }}
+      >
+        <DialogContent className="max-w-4xl p-0 overflow-hidden">
+          {previewImageId && (
+            <>
+              <DialogHeader className="px-5 py-3">
+                <DialogTitle className="font-mono text-xs">
+                  {focusedJob?.variant ?? "image"} · #{previewImageId.slice(0, 8)}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="flex items-center justify-center bg-[#F2EFE9] p-4">
+                <img
+                  src={`/api/images/${previewImageId}/original`}
+                  alt={focusedJob?.params.prompt ?? "Generated preview"}
+                  className="max-h-[78vh] w-auto rounded border border-[#E5E0D6] object-contain"
+                />
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

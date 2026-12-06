@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, Check, Loader2, Sparkles, Wand2 } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Loader2, Sparkles, Wand2 } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { cn } from "@/lib/utils";
 import type { CanvasRecipe, JobRecord } from "@/types/api";
@@ -27,7 +27,18 @@ export function RecipeCard({
 }: RecipeCardProps) {
   const { dict } = useI18n();
   const [applied, setApplied] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const handleCopyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(recipe.prompt);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1600);
+    } catch {
+      // Clipboard blocked
+    }
+  };
 
   const handleApply = () => {
     onApply(recipe);
@@ -82,14 +93,29 @@ export function RecipeCard({
         </div>
       </div>
 
-      <p
-        className={cn(
-          "rounded-md border border-[#E5E0D6] bg-[#FFFFFF] px-2.5 py-2 text-xs leading-relaxed text-[#1A1D24]",
-          compact && "line-clamp-3"
-        )}
-      >
-        {recipe.prompt}
-      </p>
+      <div className="relative group/prompt">
+        <p
+          className={cn(
+            "rounded-md border border-[#E5E0D6] bg-[#FFFFFF] px-2.5 py-2 pr-8 text-xs leading-relaxed text-[#1A1D24]",
+            compact && "line-clamp-3"
+          )}
+        >
+          {recipe.prompt}
+        </p>
+        <button
+          type="button"
+          title={dict.chat.copyPrompt}
+          aria-label={dict.chat.copyPrompt}
+          onClick={() => void handleCopyPrompt()}
+          className="absolute right-1.5 top-1.5 rounded border border-[#E5E0D6] bg-[#FAF8F4] p-1 text-[#62666F] transition-colors hover:text-[#1A1D24]"
+        >
+          {copiedPrompt ? (
+            <Check className="h-3 w-3 text-[#2F6F52]" />
+          ) : (
+            <Copy className="h-3 w-3" />
+          )}
+        </button>
+      </div>
 
       {recipe.loras && recipe.loras.length > 0 && (
         <div className="flex flex-wrap gap-1">

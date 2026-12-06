@@ -2,13 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Heart,
   ImageIcon,
   RefreshCw,
+  Search,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { interpolate, useI18n } from "@/i18n";
 import { ApiError, imagesApi } from "@/lib/api";
@@ -28,6 +32,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -65,11 +70,27 @@ export function GalleryView({
   const [mineOnly, setMineOnly] = useState(false);
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [variantFilter, setVariantFilter] = useState<string>("__all__");
+  const [searchInput, setSearchInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const [selectedImage, setSelectedImage] = useState<ImageRecord | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [copiedSeed, setCopiedSeed] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = searchInput.trim();
+      setSearchQuery((prev) => {
+        if (prev !== next) {
+          setOffset(0);
+        }
+        return next;
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
 
   const variantChoices = useMemo(() => {
     const keys = new Set<string>();
@@ -93,6 +114,7 @@ export function GalleryView({
         mine: mineOnly || undefined,
         favorite: favoriteOnly || undefined,
         variant: variantFilter !== "__all__" ? variantFilter : undefined,
+        q: searchQuery || undefined,
       });
       setImages(res.images);
       setTotal(res.total);
@@ -104,7 +126,7 @@ export function GalleryView({
     } finally {
       setLoading(false);
     }
-  }, [offset, mineOnly, favoriteOnly, variantFilter]);
+  }, [offset, mineOnly, favoriteOnly, variantFilter, searchQuery]);
 
   useEffect(() => {
     void fetchImages();
@@ -114,11 +136,19 @@ export function GalleryView({
     if (img.user_id !== user.id && user.role !== "admin") return;
     try {
       const res = await imagesApi.setFavorite(img.id, !img.is_favorite);
-      setImages((prev) =>
-        prev.map((item) => (item.id === img.id ? res.image : item))
-      );
-      if (selectedImage?.id === img.id) {
-        setSelectedImage(res.image);
+      if (favoriteOnly && !res.image.is_favorite) {
+        setImages((prev) => prev.filter((item) => item.id !== img.id));
+        setTotal((t) => Math.max(0, t - 1));
+        if (selectedImage?.id === img.id) {
+          setSelectedImage(null);
+        }
+      } else {
+        setImages((prev) =>
+          prev.map((item) => (item.id === img.id ? res.image : item))
+        );
+        if (selectedImage?.id === img.id) {
+          setSelectedImage(res.image);
+        }
       }
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Update failed");
@@ -130,7 +160,11 @@ export function GalleryView({
     setError(null);
     try {
       await imagesApi.remove(img.id);
-      setImages((prev) => prev.filter((item) => item.id !== img.id));
+      if (offset > 0 && images.length <= 1) {
+        setOffset((o) => Math.max(0, o - PAGE_LIMIT));
+      } else {
+        setImages((prev) => prev.filter((item) => item.id !== img.id));
+      }
       setTotal((t) => Math.max(0, t - 1));
       setSelectedImage(null);
       setConfirmDeleteId(null);
@@ -180,6 +214,62 @@ export function GalleryView({
       // Clipboard blocked
     }
   };
+
+  const handleCopyPrompt = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedPrompt(true);
+      window.setTimeout(() => setCopiedPrompt(false), 1500);
+    } catch {
+      // Clipboard blocked
+    }
+  };
+
+  const selectedIndex = useMemo(() => {
+    if (!selectedImage) return -1;
+    return images.findIndex((img) => img.id === selectedImage.id);
+  }, [images, selectedImage]);
+
+  const hasPrevImage = selectedIndex > 0;
+  const hasNextImage =
+    selectedIndex !== -1 && selectedIndex < images.length - 1;
+
+  const goPrevImage = useCallback(() => {
+    if (selectedIndex > 0) {
+      setConfirmDeleteId(null);
+      setCopiedPrompt(false);
+      setCopiedSeed(false);
+      setSelectedImage(images[selectedIndex - 1]);
+    }
+  }, [selectedIndex, images]);
+
+  const goNextImage = useCallback(() => {
+    if (selectedIndex !== -1 && selectedIndex < images.length - 1) {
+      setConfirmDeleteId(null);
+      setCopiedPrompt(false);
+      setCopiedSeed(false);
+      setSelectedImage(images[selectedIndex + 1]);
+    }
+  }, [selectedIndex, images]);
+
+  useEffect(() => {
+    if (!selectedImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        goPrevImage();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        goNextImage();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedImage, goPrevImage, goNextImage]);
 
   return (
     <div className="space-y-4">
@@ -258,6 +348,32 @@ export function GalleryView({
             >
               {dict.gallery.favoritesOnly}
             </Label>
+          </div>
+
+          <div className="relative w-48 sm:w-56">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#62666F]" />
+            <Input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={dict.gallery.searchPlaceholder}
+              aria-label={dict.gallery.searchPlaceholder}
+              className="h-8 rounded-full pl-8 pr-7 text-xs"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                aria-label={dict.gallery.clearSearch}
+                onClick={() => {
+                  setSearchInput("");
+                  setSearchQuery("");
+                  setOffset(0);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#62666F] hover:text-[#1A1D24]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -415,12 +531,39 @@ export function GalleryView({
         <DialogContent className="max-w-5xl p-0 overflow-hidden">
           {selectedImage && (
             <div className="grid max-h-[88vh] grid-cols-1 md:grid-cols-12">
-              <div className="flex items-center justify-center bg-[#F2EFE9] p-4 md:col-span-7 overflow-auto">
+              <div className="relative flex items-center justify-center bg-[#F2EFE9] p-4 md:col-span-7 overflow-auto">
                 <img
                   src={selectedImage.original_url}
                   alt={selectedImage.meta.prompt || "Full resolution"}
                   className="max-h-[78vh] w-auto rounded border border-[#E5E0D6] object-contain"
                 />
+                {hasPrevImage && (
+                  <button
+                    type="button"
+                    aria-label={dict.gallery.prevImage}
+                    title={dict.gallery.prevImage}
+                    onClick={goPrevImage}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#D4CEC2] bg-[#FFFFFF]/90 text-[#1A1D24] shadow-sm transition-colors hover:bg-[#FFFFFF]"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                )}
+                {hasNextImage && (
+                  <button
+                    type="button"
+                    aria-label={dict.gallery.nextImage}
+                    title={dict.gallery.nextImage}
+                    onClick={goNextImage}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 inline-flex h-8 w-8 items-center justify-center rounded-full border border-[#D4CEC2] bg-[#FFFFFF]/90 text-[#1A1D24] shadow-sm transition-colors hover:bg-[#FFFFFF]"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                )}
+                {images.length > 1 && selectedIndex !== -1 && (
+                  <span className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[#E5E0D6] bg-[#FFFFFF]/90 px-2.5 py-0.5 font-mono text-[10px] text-[#4A4E58] tabular-nums">
+                    {selectedIndex + 1} / {images.length}
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-col justify-between border-t border-[#E5E0D6] bg-[#FFFFFF] md:col-span-5 md:border-l md:border-t-0 max-h-[88vh] overflow-y-auto">
@@ -449,9 +592,32 @@ export function GalleryView({
                   </DialogHeader>
 
                   <div className="space-y-1">
-                    <Label className="text-[11px] text-[#62666F]">
-                      {dict.gallery.prompt}
-                    </Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-[11px] text-[#62666F]">
+                        {dict.gallery.prompt}
+                      </Label>
+                      {selectedImage.meta.prompt && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyPrompt(selectedImage.meta.prompt)
+                          }
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#3E5C76] hover:underline"
+                        >
+                          {copiedPrompt ? (
+                            <>
+                              <Check className="h-3 w-3 text-[#2F6F52]" />
+                              {dict.app.copied}
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              {dict.gallery.copyPrompt}
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                     <p className="rounded-md border border-[#E5E0D6] bg-[#FAF8F4] p-2.5 text-xs leading-relaxed text-[#1A1D24] whitespace-pre-wrap">
                       {selectedImage.meta.prompt}
                     </p>

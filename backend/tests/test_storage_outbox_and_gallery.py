@@ -232,3 +232,74 @@ async def test_gdrive_storage_adapter_mocked(tmp_path) -> None:
         )
         assert row is not None and "refresh-123" not in row["value_json"]
         assert isinstance(io.BytesIO(png_bytes), io.BytesIO)
+
+
+async def test_gallery_search_query_and_wildcard_escaping(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+    )
+    app = create_app(settings, start_background_uploader=False)
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await client.post(
+            "/api/auth/login",
+            json={"identifier": "admin@example.com", "password": "adminpassword123"},
+        )
+        admin_me = (await client.get("/api/auth/me")).json()["user"]
+        inv = (await client.post("/api/admin/invites", json={"max_uses": 1})).json()["invite"][
+            "code"
+        ]
+        reg = await client.post(
+            "/api/auth/register",
+            json={
+                "invite_code": inv,
+                "email": "sakura@example.com",
+                "username": "sakura_artist",
+                "password": "memberpassword123",
+            },
+        )
+        member_id = reg.json()["user"]["id"]
+
+        png_bytes = make_png_bytes(96, 96)
+        await app.state.image_store.ingest_png(
+            user_id=admin_me["id"],
+            job_id=None,
+            workflow_id="anima",
+            variant="turbo",
+            png_bytes=png_bytes,
+            seed=1,
+            meta={"prompt": "Kyoto moss garden in summer rain"},
+        )
+        await app.state.image_store.ingest_png(
+            user_id=member_id,
+            job_id=None,
+            workflow_id="anima",
+            variant="aesthetic",
+            png_bytes=png_bytes,
+            seed=2,
+            meta={"prompt": "Moonlit pine crane over mountain"},
+        )
+
+        # Case-insensitive prompt match
+        res_prompt = (await client.get("/api/images", params={"q": "KYOTO"})).json()
+        assert res_prompt["total"] == 1
+        assert "Kyoto" in res_prompt["images"][0]["meta"]["prompt"]
+
+        # Username match
+        res_user = (await client.get("/api/images", params={"q": "sakura_artist"})).json()
+        assert res_user["total"] == 1
+        assert res_user["images"][0]["username"] == "sakura_artist"
+
+        # Non-matching query
+        res_empty = (await client.get("/api/images", params={"q": "nonexistent_xyz"})).json()
+        assert res_empty["total"] == 0 and res_empty["images"] == []
+
+        # SQL LIKE wildcards must be escaped literally
+        res_pct = (await client.get("/api/images", params={"q": "%"})).json()
+        assert res_pct["total"] == 0

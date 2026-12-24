@@ -71,7 +71,7 @@ def occupancy_seconds(
     without ``started_at`` fall back to ``created_at`` only after the job
     reached a worker or a started/terminal run status.
     """
-    if status == "queued":
+    if status == "queued" or not worker_id:
         return 0.0
 
     start = parse_iso(started_at)

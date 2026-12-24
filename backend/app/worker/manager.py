@@ -868,14 +868,9 @@ class WorkerManager:
 
         self._active_job_id = job_id
         try:
-            started_iso = datetime.now(UTC).isoformat()
             cur = await self.db.execute(
-                """
-                UPDATE jobs
-                SET status = 'booting', started_at = COALESCE(started_at, ?)
-                WHERE id = ? AND status = 'queued'
-                """,
-                (started_iso, job_id),
+                "UPDATE jobs SET status = 'booting' WHERE id = ? AND status = 'queued'",
+                (job_id,),
             )
             if cur.rowcount != 1:
                 return True
@@ -917,6 +912,15 @@ class WorkerManager:
                     user_id=user_id,
                 )
                 return False
+
+            await self.db.execute(
+                """
+                UPDATE jobs
+                SET worker_id = ?, started_at = COALESCE(started_at, ?)
+                WHERE id = ? AND status = 'booting'
+                """,
+                (worker.worker_id, datetime.now(UTC).isoformat(), job_id),
+            )
 
             # Confirm job wasn't cancelled while bootstrapping
             fresh_job = await self.db.fetchone("SELECT status FROM jobs WHERE id = ?", (job_id,))

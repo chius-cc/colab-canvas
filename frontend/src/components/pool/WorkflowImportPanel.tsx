@@ -5,6 +5,7 @@ import { ApiError, workflowsApi } from "@/lib/api";
 import {
   ALLOWED_GPU_TIERS,
   type GpuTier,
+  type ImportWeightInput,
   type NodeBinding,
   type WorkflowBindings,
   type WorkflowManifest,
@@ -61,6 +62,23 @@ function firstBinding(
   return null;
 }
 
+const EMPTY_WEIGHT: ImportWeightInput = {
+  repo_id: "",
+  revision: "",
+  filename: "",
+  target_dir: "diffusion_models",
+  sha256: "",
+};
+
+function weightIsFilled(weight: ImportWeightInput): boolean {
+  return Boolean(
+    weight.repo_id.trim() &&
+      (weight.filename ?? "").trim() &&
+      (weight.target_dir ?? "").trim() &&
+      weight.sha256.trim()
+  );
+}
+
 function withBinding(
   bindings: WorkflowBindings,
   key: BindingKey,
@@ -94,6 +112,9 @@ export function WorkflowImportPanel({
   const [sampler, setSampler] = useState("euler");
   const [scheduler, setScheduler] = useState("normal");
   const [replaceId, setReplaceId] = useState<string | null>(null);
+  const [reuseWeightsFrom, setReuseWeightsFrom] = useState("");
+  const [weight, setWeight] = useState<ImportWeightInput>(EMPTY_WEIGHT);
+  const [sharedWeights, setSharedWeights] = useState<ImportWeightInput[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -167,7 +188,15 @@ export function WorkflowImportPanel({
   const updateBinding = (key: BindingKey, nodeId: string, inputName: string) => {
     if (!bindings) return;
     if (!nodeId || !inputName) {
-      setBindings(withBinding(bindings, key, key === "negative" ? null : firstBinding(bindings, key)));
+      setBindings(
+        withBinding(
+          bindings,
+          key,
+          key === "negative" || key === "sampler_name" || key === "scheduler"
+            ? null
+            : firstBinding(bindings, key)
+        )
+      );
       return;
     }
     setBindings(withBinding(bindings, key, { node: nodeId, input: inputName }));
@@ -199,6 +228,23 @@ export function WorkflowImportPanel({
       cfg,
       sampler_name: sampler,
       scheduler,
+      reuse_weights_from: reuseWeightsFrom || null,
+      weight: weightIsFilled(weight)
+        ? {
+            repo_id: weight.repo_id.trim(),
+            revision: weight.revision?.trim() || null,
+            filename: weight.filename?.trim(),
+            target_dir: weight.target_dir?.trim(),
+            sha256: weight.sha256.trim(),
+          }
+        : null,
+      shared_weights: sharedWeights.filter(weightIsFilled).map((item) => ({
+        repo_id: item.repo_id.trim(),
+        revision: item.revision?.trim() || null,
+        filename: item.filename?.trim(),
+        target_dir: item.target_dir?.trim(),
+        sha256: item.sha256.trim(),
+      })),
     };
     setBusy(replaceId ? "replace" : "import");
     try {
@@ -382,6 +428,102 @@ export function WorkflowImportPanel({
             </Select>
           </div>
         </div>
+        <div className="space-y-1">
+          <Label>{dict.pool.workflowReuseWeights}</Label>
+          <Select
+            value={reuseWeightsFrom || "__none__"}
+            onValueChange={(value) =>
+              setReuseWeightsFrom(value === "__none__" ? "" : value)
+            }
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">{dict.pool.workflowReuseNone}</SelectItem>
+              {workflows.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-2 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] p-3">
+          <h3 className="text-xs font-semibold text-[#1A1D24]">
+            {dict.pool.workflowCustomWeight}
+          </h3>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["repo_id", dict.pool.workflowRepoId],
+                ["revision", dict.pool.workflowRevision],
+                ["filename", dict.pool.workflowFilename],
+                ["target_dir", dict.pool.workflowTargetDir],
+                ["sha256", dict.pool.workflowSha256],
+              ] as const
+            ).map(([field, label]) => (
+              <div key={field} className="space-y-1">
+                <Label className="text-[11px]">{label}</Label>
+                <Input
+                  className="font-mono text-xs"
+                  value={String(weight[field] ?? "")}
+                  onChange={(event) =>
+                    setWeight((prev) => ({ ...prev, [field]: event.target.value }))
+                  }
+                />
+              </div>
+            ))}
+          </div>
+          {sharedWeights.map((item, index) => (
+            <div key={`shared-${index}`} className="space-y-2 border-t border-[#E5E0D6] pt-2">
+              <p className="text-[11px] font-medium text-[#1A1D24]">
+                {dict.pool.workflowSharedWeight}
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    ["repo_id", dict.pool.workflowRepoId],
+                    ["revision", dict.pool.workflowRevision],
+                    ["filename", dict.pool.workflowFilename],
+                    ["target_dir", dict.pool.workflowTargetDir],
+                    ["sha256", dict.pool.workflowSha256],
+                  ] as const
+                ).map(([field, label]) => (
+                  <div key={field} className="space-y-1">
+                    <Label className="text-[11px]">{label}</Label>
+                    <Input
+                      className="font-mono text-xs"
+                      value={String(item[field] ?? "")}
+                      onChange={(event) =>
+                        setSharedWeights((prev) =>
+                          prev.map((row, rowIndex) =>
+                            rowIndex === index
+                              ? { ...row, [field]: event.target.value }
+                              : row
+                          )
+                        )
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              setSharedWeights((prev) => [
+                ...prev,
+                { ...EMPTY_WEIGHT, target_dir: "vae" },
+              ])
+            }
+          >
+            {dict.pool.workflowAddSharedWeight}
+          </Button>
+        </div>
 
         {bindings && nodes.length > 0 && (
           <div className="space-y-2 rounded-md border border-[#E5E0D6] bg-[#FAF8F4] p-3">
@@ -396,8 +538,17 @@ export function WorkflowImportPanel({
                 <div key={key} className="grid grid-cols-3 items-center gap-2">
                   <Label className="text-[11px]">{bindingLabel(key)}</Label>
                   <Select
-                    value={current?.node ?? ""}
+                    value={
+                      current?.node ??
+                      (key === "sampler_name" || key === "scheduler"
+                        ? "__builtin__"
+                        : "")
+                    }
                     onValueChange={(nodeId) => {
+                      if (nodeId === "__builtin__") {
+                        updateBinding(key, "", "");
+                        return;
+                      }
                       const node = nodes.find((item) => item.id === nodeId);
                       updateBinding(key, nodeId, node?.inputs[0] ?? "");
                     }}
@@ -406,6 +557,11 @@ export function WorkflowImportPanel({
                       <SelectValue placeholder="node" />
                     </SelectTrigger>
                     <SelectContent>
+                      {(key === "sampler_name" || key === "scheduler") && (
+                        <SelectItem value="__builtin__">
+                          {dict.pool.workflowKeepBuiltin}
+                        </SelectItem>
+                      )}
                       {nodes.map((node) => (
                         <SelectItem key={node.id} value={node.id}>
                           {node.id} · {node.class_type}

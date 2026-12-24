@@ -68,6 +68,17 @@ class ImportBindings(BaseModel):
     output_node: str = "9"
 
 
+class ImportWeightInput(BaseModel):
+    repo_id: str
+    revision: str | None = None
+    sha256: str
+    repo_path: str | None = None
+    filename: str | None = None
+    target_path: str | None = None
+    target_dir: str | None = None
+    size_bytes: int | None = Field(default=None, ge=1)
+
+
 class ImportWorkflowRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=48)
     name: str = Field(..., min_length=1, max_length=120)
@@ -86,7 +97,9 @@ class ImportWorkflowRequest(BaseModel):
     sampler_name: str = "euler"
     scheduler: str = "normal"
     negative_prompt: str = Field(default="", max_length=4000)
-    weight: WeightSpec | None = None
+    weight: WeightSpec | ImportWeightInput | None = None
+    shared_weights: list[WeightSpec | ImportWeightInput] = Field(default_factory=list)
+    reuse_weights_from: str | None = None
     replace: bool = False
 
 
@@ -229,7 +242,11 @@ def suggest_bindings(graph: dict[str, Any]) -> dict[str, Any]:
         else None,
         unet_name=NodeBinding(node=unet, input="unet_name")
         if _has_input(graph, unet, "unet_name")
-        else None,
+        else (
+            NodeBinding(node=unet, input="ckpt_name")
+            if _has_input(graph, unet, "ckpt_name")
+            else None
+        ),
         clip_name=NodeBinding(node=clip, input="clip_name")
         if _has_input(graph, clip, "clip_name")
         else None,
@@ -278,8 +295,6 @@ def validate_bindings(graph: dict[str, Any], bindings: ImportBindings) -> None:
         raise _http_error("Bindings must include width and height")
     if not bindings.seed or not bindings.steps or not bindings.cfg:
         raise _http_error("Bindings must include seed, steps, and cfg")
-    if not bindings.sampler_name or not bindings.scheduler:
-        raise _http_error("Bindings must include sampler_name and scheduler")
     _require_binding_target(graph, bindings.positive, "positive")
     _require_binding_target(graph, bindings.negative, "negative")
     _require_binding_target(graph, bindings.batch_size, "batch_size")
@@ -311,21 +326,80 @@ def validate_bindings(graph: dict[str, Any], bindings: ImportBindings) -> None:
         raise _http_error(f"Output node '{bindings.output_node}' is missing from the graph")
 
 
-def _validate_weight(weight: WeightSpec | None) -> WeightSpec | None:
-    if weight is None:
+def _normalize_weight(
+    raw: WeightSpec | ImportWeightInput | dict[str, Any] | None,
+) -> WeightSpec | None:
+    if raw is None:
         return None
-    if not SHA256_RE.fullmatch(weight.sha256.lower()):
+    data = raw.model_dump() if isinstance(raw, BaseModel) else dict(raw)
+    filename = str(data.get("filename") or data.get("repo_path") or "").strip()
+    repo_path = str(data.get("repo_path") or data.get("filename") or "").strip()
+    target_dir = str(data.get("target_dir") or "").strip().strip("/")
+    target_path = str(data.get("target_path") or "").strip()
+    if not target_path:
+        leaf = Path(filename).name
+        target_path = f"{target_dir}/{leaf}" if target_dir else leaf
+    size_bytes = int(data.get("size_bytes") or 1)
+    weight = WeightSpec(
+        repo_id=str(data.get("repo_id") or "").strip(),
+        repo_path=repo_path,
+        target_path=target_path,
+        sha256=str(data.get("sha256") or "").strip().lower(),
+        size_bytes=size_bytes,
+        revision=(str(data["revision"]).strip() if data.get("revision") else None),
+    )
+    if not SHA256_RE.fullmatch(weight.sha256):
         raise _http_error("Weight sha256 must be a 64-character hex digest")
     if weight.size_bytes <= 0:
         raise _http_error("Weight size_bytes must be positive")
-    if not weight.repo_id.strip() or not weight.repo_path.strip() or not weight.target_path.strip():
-        raise _http_error("Weight repo_id, repo_path, and target_path are required")
+    if not weight.repo_id or not weight.repo_path or not weight.target_path:
+        raise _http_error(
+            "Weight repo_id, filename/repo_path, and target_dir/target_path are required"
+        )
     if ".." in weight.target_path or weight.target_path.startswith("/"):
         raise _http_error("Weight target_path must be a relative path inside the models directory")
-    return weight.model_copy(update={"sha256": weight.sha256.lower()})
+    return weight
 
 
-def build_manifest(body: ImportWorkflowRequest) -> WorkflowManifest:
+def _filename_for_dir(weights: list[WeightSpec], prefixes: tuple[str, ...]) -> str | None:
+    for weight in weights:
+        path = weight.target_path.replace("\\", "/")
+        if path.startswith(prefixes):
+            return Path(path).name
+    return None
+
+
+def resolve_import_weights(
+    body: ImportWorkflowRequest,
+    registry: WorkflowRegistry | None = None,
+) -> tuple[WeightSpec | None, list[WeightSpec], str | None, str | None]:
+    weight = _normalize_weight(body.weight)
+    shared = [_normalize_weight(item) for item in body.shared_weights]
+    shared_weights = [item for item in shared if item is not None]
+    clip_filename = _filename_for_dir(shared_weights, ("text_encoders/", "clip/"))
+    vae_filename = _filename_for_dir(shared_weights, ("vae/",))
+    reuse_id = (body.reuse_weights_from or "").strip()
+    if reuse_id:
+        if registry is None:
+            raise _http_error("reuse_weights_from requires a workflow registry")
+        try:
+            source = registry.get(reuse_id).manifest
+        except HTTPException as exc:
+            raise _http_error(f"Unknown workflow pack '{reuse_id}' for weight reuse") from exc
+        variant = source.variants[source.default_variant]
+        if weight is None:
+            weight = variant.weight
+        reused_shared = [*source.shared_weights, *variant.extra_weights]
+        shared_weights = [*reused_shared, *shared_weights]
+        clip_filename = variant.clip_filename or clip_filename
+        vae_filename = variant.vae_filename or vae_filename
+    return weight, shared_weights, clip_filename, vae_filename
+
+
+def build_manifest(
+    body: ImportWorkflowRequest,
+    registry: WorkflowRegistry | None = None,
+) -> WorkflowManifest:
     workflow_id = validate_workflow_id(body.id)
     commit = body.comfyui_commit.strip().lower()
     if not COMMIT_RE.fullmatch(commit):
@@ -342,7 +416,7 @@ def build_manifest(body: ImportWorkflowRequest) -> WorkflowManifest:
         raise _http_error(f"Unsupported sampler '{sampler}'")
     if scheduler not in DEFAULT_BOUNDS.allowed_schedulers:
         raise _http_error(f"Unsupported scheduler '{scheduler}'")
-    weight = _validate_weight(body.weight)
+    weight, shared_weights, clip_filename, vae_filename = resolve_import_weights(body, registry)
     graph = validate_graph(body.workflow_api)
     validate_bindings(graph, body.bindings)
     bindings = GraphBindings(
@@ -382,6 +456,7 @@ def build_manifest(body: ImportWorkflowRequest) -> WorkflowManifest:
         requires_source_image=body.bindings.source_image is not None,
         supports_denoise=bool(body.bindings.denoise),
         supports_hires=body.bindings.hires_scale is not None,
+        shared_weights=shared_weights,
         default_variant=variant_id,
         variants={
             variant_id: VariantSpec(
@@ -389,6 +464,8 @@ def build_manifest(body: ImportWorkflowRequest) -> WorkflowManifest:
                 description=body.description.strip(),
                 admin_only=False,
                 weight=weight,
+                clip_filename=clip_filename,
+                vae_filename=vae_filename,
                 defaults=VariantDefaults(
                     steps=body.steps,
                     cfg=body.cfg,
@@ -419,7 +496,7 @@ def save_imported_workflow(
     *,
     replace: bool,
 ) -> dict[str, Any]:
-    manifest = build_manifest(body)
+    manifest = build_manifest(body, registry)
     graph = validate_graph(body.workflow_api)
     if manifest.id in registry.builtin_ids():
         raise _http_error(

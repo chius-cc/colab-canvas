@@ -177,8 +177,21 @@ export interface ImportWorkflowRequest {
   sampler_name?: string;
   scheduler?: string;
   negative_prompt?: string;
-  weight?: WeightSpec | null;
+  weight?: WeightSpec | ImportWeightInput | null;
+  shared_weights?: Array<WeightSpec | ImportWeightInput>;
+  reuse_weights_from?: string | null;
   replace?: boolean;
+}
+
+export interface ImportWeightInput {
+  repo_id: string;
+  revision?: string | null;
+  sha256: string;
+  filename?: string;
+  repo_path?: string;
+  target_dir?: string;
+  target_path?: string;
+  size_bytes?: number;
 }
 
 export interface ResolutionPreset {

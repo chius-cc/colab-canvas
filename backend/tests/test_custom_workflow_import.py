@@ -8,7 +8,8 @@ from pathlib import Path
 import httpx
 
 from app.main import create_app
-from tests.conftest import make_test_settings
+from app.workflows.imported import inspect_graph
+from tests.conftest import REPO_ROOT, make_test_settings
 
 FIXTURE_GRAPH = json.loads(
     (Path(__file__).resolve().parent / "fixtures" / "tiny_workflow_api.json").read_text(
@@ -241,3 +242,137 @@ async def test_admin_imports_custom_workflow_and_member_cannot_mutate(tmp_path) 
         assert usage.status_code == 200
         loras = await client.get("/api/loras")
         assert loras.status_code == 200
+
+
+def test_suggest_bindings_detects_checkpoint_ckpt_name() -> None:
+    graph = {
+        "1": {
+            "class_type": "CheckpointLoaderSimple",
+            "inputs": {"ckpt_name": "sdxl.safetensors"},
+        },
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "", "clip": ["1", 1]}},
+        "6": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {"width": 1024, "height": 1024, "batch_size": 1},
+        },
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["4", 0],
+                "latent_image": ["6", 0],
+                "seed": 1,
+                "steps": 8,
+                "cfg": 1.0,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+            },
+        },
+        "9": {
+            "class_type": "SaveImage",
+            "inputs": {"images": ["7", 0], "filename_prefix": "x"},
+        },
+    }
+    suggested = inspect_graph(graph)["suggested_bindings"]
+    assert suggested["unet_name"] == {"node": "1", "input": "ckpt_name"}
+
+
+async def test_import_flux2_style_workflow_without_scheduler_binding(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+    )
+    app = create_app(
+        settings,
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+    graph = json.loads((REPO_ROOT / "workflows" / "flux2" / "workflow_api.json").read_text())
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await _login(client, "admin@example.com", "adminpassword123")
+        inspect = await client.post("/api/workflows/inspect", json={"workflow_api": graph})
+        assert inspect.status_code == 200
+        assert inspect.json()["suggested_bindings"]["scheduler"] == []
+
+        created = await client.post(
+            "/api/workflows/import",
+            json={
+                "id": "flux2-custom",
+                "name": "Flux2 Custom",
+                "comfyui_commit": "908b255d84823bcd8449ce149bdd1ef3706a6490",
+                "default_gpu": "L4",
+                "workflow_api": graph,
+                "bindings": {
+                    "positive": {"node": "4", "input": "text"},
+                    "negative": {"node": "5", "input": "text"},
+                    "width": [
+                        {"node": "6", "input": "width"},
+                        {"node": "9", "input": "width"},
+                    ],
+                    "height": [
+                        {"node": "6", "input": "height"},
+                        {"node": "9", "input": "height"},
+                    ],
+                    "batch_size": {"node": "6", "input": "batch_size"},
+                    "seed": [{"node": "7", "input": "noise_seed"}],
+                    "steps": [{"node": "9", "input": "steps"}],
+                    "cfg": [{"node": "10", "input": "cfg"}],
+                    "sampler_name": [{"node": "8", "input": "sampler_name"}],
+                    "scheduler": [],
+                    "filename_prefix": {"node": "13", "input": "filename_prefix"},
+                    "unet_name": {"node": "1", "input": "unet_name"},
+                    "clip_name": {"node": "2", "input": "clip_name"},
+                    "vae_name": {"node": "3", "input": "vae_name"},
+                    "lora_model_node": "1",
+                    "sampler_model": [{"node": "10", "input": "model"}],
+                    "output_node": "13",
+                },
+                "steps": 4,
+                "cfg": 1.0,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "reuse_weights_from": "flux2",
+                "shared_weights": [
+                    {
+                        "repo_id": "example/custom-vae",
+                        "revision": "abc1234",
+                        "filename": "extra-vae.safetensors",
+                        "target_dir": "vae",
+                        "sha256": TINY_SHA,
+                    }
+                ],
+            },
+        )
+        assert created.status_code == 201
+        imported = created.json()["workflow"]
+        assert imported["id"] == "flux2-custom"
+        assert imported["bindings"]["scheduler"] == []
+        assert imported["variants"]["default"]["weight"]["repo_id"] == "Comfy-Org/Flux-2-Klein-4B"
+        shared_names = {item["target_path"] for item in imported["shared_weights"]}
+        assert "vae/flux2-vae.safetensors" in shared_names
+        assert "vae/extra-vae.safetensors" in shared_names
+
+        rendered = app.state.workflows.render_prompt_graph(
+            workflow_id="flux2-custom",
+            variant="default",
+            is_admin=True,
+            prompt="a quiet courtyard",
+            width=1024,
+            height=1024,
+            steps=4,
+            cfg=1.0,
+            sampler_name="euler",
+            scheduler="simple",
+            seed=11,
+        )
+        assert rendered["8"]["inputs"]["sampler_name"] == "euler"
+        assert "scheduler" not in rendered["9"]["inputs"]
+        assert rendered["7"]["inputs"]["noise_seed"] == 11

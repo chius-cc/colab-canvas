@@ -38,8 +38,16 @@ async def test_workflow_registry_and_lora_admin_guards(tmp_path) -> None:
 
         # Admin sees all 3 variants including base
         admin_wfs = (await client.get("/api/workflows")).json()["workflows"]
-        assert len(admin_wfs) == 1
-        assert set(admin_wfs[0]["variants"].keys()) == {"turbo", "aesthetic", "base"}
+        admin_by_id = {item["id"]: item for item in admin_wfs}
+        assert set(admin_by_id) >= {
+            "anima",
+            "z-image-turbo",
+            "flux2",
+            "qwen-image",
+            "hires-fix",
+            "img2img",
+        }
+        assert set(admin_by_id["anima"]["variants"].keys()) == {"turbo", "aesthetic", "base"}
 
         # Register valid HF LoRA
         lora_ok = await client.post(
@@ -133,7 +141,9 @@ async def test_workflow_registry_and_lora_admin_guards(tmp_path) -> None:
             },
         )
         member_wfs = (await client.get("/api/workflows")).json()["workflows"]
-        assert set(member_wfs[0]["variants"].keys()) == {"turbo", "aesthetic"}
+        member_by_id = {item["id"]: item for item in member_wfs}
+        assert set(member_by_id["anima"]["variants"].keys()) == {"turbo", "aesthetic"}
+        assert "base" not in member_by_id["anima"]["variants"]
         assert (
             await client.post(
                 "/api/loras",

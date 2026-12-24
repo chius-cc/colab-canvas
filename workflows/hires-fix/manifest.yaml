@@ -1,0 +1,139 @@
+id: hires-fix
+name: Hires Fix
+description: Two-pass Anima generation with latent upscale and a second denoise pass
+comfyui_commit: "4a4b3409792d499cc36626d76a24fe425f40b5e7"
+default_gpu: L4
+prompt_hint: "Hires Fix uses the Anima encoder. Danbooru tags plus natural language work best; CLIP weight syntax does not behave like SDXL."
+supports_loras: true
+max_loras: 4
+requires_source_image: false
+supports_denoise: false
+supports_hires: true
+
+shared_weights:
+  - repo_id: circlestone-labs/Anima
+    repo_path: split_files/text_encoders/qwen_3_06b_base.safetensors
+    target_path: text_encoders/qwen_3_06b_base.safetensors
+    sha256: cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba
+    size_bytes: 1192135096
+  - repo_id: circlestone-labs/Anima
+    repo_path: split_files/vae/qwen_image_vae.safetensors
+    target_path: vae/qwen_image_vae.safetensors
+    sha256: a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f
+    size_bytes: 253806246
+
+default_variant: turbo
+variants:
+  turbo:
+    label: Anima Turbo Hires
+    description: Distilled first pass, then 1.5x latent upscale and a short second pass
+    admin_only: false
+    weight:
+      repo_id: circlestone-labs/Anima
+      repo_path: split_files/diffusion_models/anima-turbo-v1.1.safetensors
+      target_path: diffusion_models/anima-turbo-v1.1.safetensors
+      sha256: fba11953276b57edf59d1dc4f1857ac05aa079c56f982b4d7c20298d57d3f7eb
+      size_bytes: 4182230656
+    defaults:
+      steps: 10
+      cfg: 1.0
+      sampler_name: euler
+      scheduler: simple
+      positive_prefix: "masterpiece, best quality, "
+      negative_prompt: "worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts"
+      hires_scale: 1.5
+      hires_denoise: 0.4
+      hires_steps: 8
+
+  aesthetic:
+    label: Anima Aesthetic Hires
+    description: Aesthetic first pass, then 1.5x latent upscale and a detail pass
+    admin_only: false
+    weight:
+      repo_id: circlestone-labs/Anima
+      repo_path: split_files/diffusion_models/anima-aesthetic-v1.1.safetensors
+      target_path: diffusion_models/anima-aesthetic-v1.1.safetensors
+      sha256: 3c1868387a3a1ff504bbb87c33678321965ead381fcf87afbd0264daa600c082
+      size_bytes: 4182230656
+    defaults:
+      steps: 30
+      cfg: 4.0
+      sampler_name: er_sde
+      scheduler: simple
+      positive_prefix: "masterpiece, best quality, "
+      negative_prompt: "worst quality, low quality, blurry, jpeg artifacts"
+      hires_scale: 1.5
+      hires_denoise: 0.45
+      hires_steps: 16
+
+resolution_presets:
+  - id: square
+    label: "1:1 (1024x1024)"
+    width: 1024
+    height: 1024
+  - id: portrait_tall
+    label: "2:3 Portrait (832x1216)"
+    width: 832
+    height: 1216
+  - id: landscape_wide
+    label: "3:2 Landscape (1216x832)"
+    width: 1216
+    height: 832
+
+bounds:
+  min_dimension: 512
+  max_dimension: 1280
+  dimension_step: 64
+  min_steps: 1
+  max_steps: 60
+  min_cfg: 1.0
+  max_cfg: 12.0
+  max_batch_size: 2
+  min_denoise: 0.05
+  max_denoise: 1.0
+  min_hires_scale: 1.0
+  max_hires_scale: 2.0
+  allowed_samplers:
+    - euler
+    - euler_ancestral
+    - er_sde
+    - dpmpp_2m_sde_gpu
+  allowed_schedulers:
+    - simple
+    - normal
+    - karras
+
+bindings:
+  unet_name: {node: "1", input: unet_name}
+  positive: {node: "4", input: text}
+  negative: {node: "5", input: text}
+  width:
+    - {node: "6", input: width}
+  height:
+    - {node: "6", input: height}
+  batch_size: {node: "6", input: batch_size}
+  seed:
+    - {node: "7", input: seed}
+    - {node: "9", input: seed}
+  steps:
+    - {node: "7", input: steps}
+  cfg:
+    - {node: "7", input: cfg}
+    - {node: "9", input: cfg}
+  sampler_name:
+    - {node: "7", input: sampler_name}
+    - {node: "9", input: sampler_name}
+  scheduler:
+    - {node: "7", input: scheduler}
+    - {node: "9", input: scheduler}
+  filename_prefix: {node: "11", input: filename_prefix}
+  hires_scale: {node: "8", input: scale_by}
+  hires_denoise:
+    - {node: "9", input: denoise}
+  hires_steps:
+    - {node: "9", input: steps}
+  lora_model_node: "1"
+  sampler_model:
+    - {node: "7", input: model}
+    - {node: "9", input: model}
+  output_node: "11"

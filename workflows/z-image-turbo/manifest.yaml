@@ -1,0 +1,134 @@
+id: z-image-turbo
+name: Z-Image-Turbo
+description: Tongyi Z-Image Turbo distilled text-to-image model, Comfy-Org repack
+comfyui_commit: "908b255d84823bcd8449ce149bdd1ef3706a6490"
+default_gpu: L4
+prompt_hint: "Z-Image-Turbo uses a Qwen3-4B encoder. Natural language prompts work best; keep CFG at 1.0."
+supports_loras: true
+max_loras: 4
+requires_source_image: false
+supports_denoise: false
+supports_hires: false
+
+shared_weights:
+  - repo_id: Comfy-Org/Z-Image-Turbo
+    repo_path: split_files/vae/ae.safetensors
+    target_path: vae/ae.safetensors
+    sha256: afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38
+    size_bytes: 335304388
+    revision: "6fc90a3b1b653e935a0d175e260736de25b84df5"
+
+default_variant: int8
+variants:
+  int8:
+    label: Z-Image-Turbo INT8
+    description: L4-friendly INT8 DiT with FP8 mixed text encoder (8 steps, CFG 1.0)
+    admin_only: false
+    clip_filename: qwen_3_4b_fp8_mixed.safetensors
+    vae_filename: ae.safetensors
+    extra_weights:
+      - repo_id: Comfy-Org/Z-Image-Turbo
+        repo_path: split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors
+        target_path: text_encoders/qwen_3_4b_fp8_mixed.safetensors
+        sha256: 72450b19758172c5a7273cf7de729d1c17e7f434a104a00167624cba94f68f15
+        size_bytes: 5631994051
+        revision: "6fc90a3b1b653e935a0d175e260736de25b84df5"
+    weight:
+      repo_id: Comfy-Org/Z-Image-Turbo
+      repo_path: split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors
+      target_path: diffusion_models/z_image_turbo_int8_convrot.safetensors
+      sha256: be517ebd47c912a5626a588e1aeea43e6be4a43c0cdcd2b48a2a780d9f358635
+      size_bytes: 6201001296
+      revision: "6fc90a3b1b653e935a0d175e260736de25b84df5"
+    defaults:
+      steps: 8
+      cfg: 1.0
+      sampler_name: res_multistep
+      scheduler: simple
+      negative_prompt: ""
+
+  bf16:
+    label: Z-Image-Turbo BF16
+    description: Official BF16 DiT and Qwen3-4B encoder. Prefer A100 or G4 if L4 runs out of memory.
+    admin_only: false
+    clip_filename: qwen_3_4b.safetensors
+    vae_filename: ae.safetensors
+    extra_weights:
+      - repo_id: Comfy-Org/Z-Image-Turbo
+        repo_path: split_files/text_encoders/qwen_3_4b.safetensors
+        target_path: text_encoders/qwen_3_4b.safetensors
+        sha256: 6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a
+        size_bytes: 8044982048
+        revision: "6fc90a3b1b653e935a0d175e260736de25b84df5"
+    weight:
+      repo_id: Comfy-Org/Z-Image-Turbo
+      repo_path: split_files/diffusion_models/z_image_turbo_bf16.safetensors
+      target_path: diffusion_models/z_image_turbo_bf16.safetensors
+      sha256: 2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6
+      size_bytes: 12309866400
+      revision: "6fc90a3b1b653e935a0d175e260736de25b84df5"
+    defaults:
+      steps: 8
+      cfg: 1.0
+      sampler_name: res_multistep
+      scheduler: simple
+      negative_prompt: ""
+
+resolution_presets:
+  - id: square
+    label: "1:1 (1024x1024)"
+    width: 1024
+    height: 1024
+  - id: portrait_tall
+    label: "2:3 Portrait (832x1216)"
+    width: 832
+    height: 1216
+  - id: landscape_wide
+    label: "3:2 Landscape (1216x832)"
+    width: 1216
+    height: 832
+
+bounds:
+  min_dimension: 512
+  max_dimension: 1536
+  dimension_step: 64
+  min_steps: 1
+  max_steps: 20
+  min_cfg: 1.0
+  max_cfg: 4.0
+  max_batch_size: 4
+  allowed_samplers:
+    - res_multistep
+    - euler
+    - euler_ancestral
+  allowed_schedulers:
+    - simple
+    - sgm_uniform
+    - normal
+
+bindings:
+  unet_name: {node: "1", input: unet_name}
+  clip_name: {node: "2", input: clip_name}
+  vae_name: {node: "3", input: vae_name}
+  positive: {node: "5", input: text}
+  negative: null
+  width:
+    - {node: "7", input: width}
+  height:
+    - {node: "7", input: height}
+  batch_size: {node: "7", input: batch_size}
+  seed:
+    - {node: "8", input: seed}
+  steps:
+    - {node: "8", input: steps}
+  cfg:
+    - {node: "8", input: cfg}
+  sampler_name:
+    - {node: "8", input: sampler_name}
+  scheduler:
+    - {node: "8", input: scheduler}
+  filename_prefix: {node: "10", input: filename_prefix}
+  lora_model_node: "4"
+  sampler_model:
+    - {node: "8", input: model}
+  output_node: "10"

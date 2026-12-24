@@ -28,7 +28,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { interpolate, useI18n } from "@/i18n";
-import { ApiError, jobsApi } from "@/lib/api";
+import { ApiError, imagesApi, jobsApi, uploadsApi } from "@/lib/api";
 import { cn, formatRelativeTime } from "@/lib/utils";
 import {
   GPU_TIER_META,
@@ -38,6 +38,7 @@ import {
   type JobRecord,
   type JobStatus,
   type LoraInput,
+  type ImageRecord,
   type LoraRecord,
   type StudioContextSnapshot,
   type StudioDraft,
@@ -217,6 +218,13 @@ export function StudioView({
   const [gpuType, setGpuType] = useState<GpuTier>(() => allowedGpus[0] ?? "L4");
   const [selectedLoras, setSelectedLoras] = useState<LoraInput[]>([]);
   const [loraToAdd, setLoraToAdd] = useState<string>("");
+  const [denoise, setDenoise] = useState(0.55);
+  const [hiresScale, setHiresScale] = useState(1.5);
+  const [hiresDenoise, setHiresDenoise] = useState(0.45);
+  const [sourceUploadId, setSourceUploadId] = useState<string | null>(null);
+  const [sourceImageId, setSourceImageId] = useState<string | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<string | null>(null);
+  const [galleryChoices, setGalleryChoices] = useState<ImageRecord[]>([]);
 
   const [paramsOpen, setParamsOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -242,6 +250,25 @@ export function StudioView({
       setWorkflowId(workflows[0].id);
     }
   }, [workflow, workflows]);
+
+  useEffect(() => {
+    if (!workflow?.requires_source_image) {
+      setGalleryChoices([]);
+      return;
+    }
+    let cancelled = false;
+    imagesApi
+      .list({ mine: user.role !== "admin", limit: 24 })
+      .then((res) => {
+        if (!cancelled) setGalleryChoices(res.images);
+      })
+      .catch(() => {
+        if (!cancelled) setGalleryChoices([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workflow?.requires_source_image, user.role]);
 
   useEffect(() => {
     if (!allowedGpus.includes(gpuType)) {
@@ -587,7 +614,46 @@ export function StudioView({
     setSamplerName(spec.defaults.sampler_name);
     setScheduler(spec.defaults.scheduler);
     setNegativePrompt(spec.defaults.negative_prompt);
+    setDenoise(spec.defaults.denoise ?? 1);
+    setHiresScale(spec.defaults.hires_scale ?? 1.5);
+    setHiresDenoise(spec.defaults.hires_denoise ?? 0.45);
     setInitializedKey(`${workflow.id}:${nextVariant}`);
+  };
+
+  const handleWorkflowChange = (nextWorkflowId: string) => {
+    const nextWf = workflows.find((item) => item.id === nextWorkflowId);
+    if (!nextWf) return;
+    setWorkflowId(nextWf.id);
+    const wfVariants = Object.entries(nextWf.variants).filter(
+      ([, spec]) => user.role === "admin" || !spec.admin_only
+    );
+    const nextVariant =
+      nextWf.default_variant in nextWf.variants &&
+      (user.role === "admin" || !nextWf.variants[nextWf.default_variant].admin_only)
+        ? nextWf.default_variant
+        : wfVariants[0]?.[0] ?? nextWf.default_variant;
+    setVariant(nextVariant);
+    const spec = nextWf.variants[nextVariant];
+    if (spec) {
+      setSteps(spec.defaults.steps);
+      setCfg(spec.defaults.cfg);
+      setSamplerName(spec.defaults.sampler_name);
+      setScheduler(spec.defaults.scheduler);
+      setNegativePrompt(spec.defaults.negative_prompt);
+      setDenoise(spec.defaults.denoise ?? 1);
+      setHiresScale(spec.defaults.hires_scale ?? 1.5);
+      setHiresDenoise(spec.defaults.hires_denoise ?? 0.45);
+    }
+    const preset = nextWf.resolution_presets[0];
+    if (preset) {
+      setDimensions(preset.width, preset.height);
+    }
+    setBatchSize((prev) => Math.min(prev, nextWf.bounds.max_batch_size));
+    setSelectedLoras([]);
+    setSourceUploadId(null);
+    setSourceImageId(null);
+    setSourcePreview(null);
+    setInitializedKey(`${nextWf.id}:${nextVariant}`);
   };
 
   const handleAddLora = (loraId: string) => {
@@ -631,6 +697,10 @@ export function StudioView({
       setSubmitError(dict.studio.errNoPrompt);
       return;
     }
+    if (workflow.requires_source_image && !sourceUploadId && !sourceImageId) {
+      setSubmitError(dict.studio.errNoSourceImage);
+      return;
+    }
     let parsedSeed: number | null = null;
     if (seedInput.trim() !== "") {
       const n = Number(seedInput.trim());
@@ -662,6 +732,11 @@ export function StudioView({
         seed: parsedSeed,
         lora_ids: selectedLoras,
         gpu_type: gpuType,
+        denoise: workflow.supports_denoise ? denoise : null,
+        source_image_id: workflow.requires_source_image ? sourceImageId : null,
+        source_upload_id: workflow.requires_source_image ? sourceUploadId : null,
+        hires_scale: workflow.supports_hires ? hiresScale : null,
+        hires_denoise: workflow.supports_hires ? hiresDenoise : null,
       });
       onJobSubmitted(res.job);
       setSelectedJobId(res.job.id);
@@ -1011,6 +1086,95 @@ export function StudioView({
             />
           </div>
 
+          {workflows.length > 0 && (
+            <div className="space-y-1.5">
+              <Label>{dict.studio.workflowLabel}</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {workflows.map((item) => {
+                  const active = workflowId === item.id;
+                  return (
+                    <Tooltip key={item.id}>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          onClick={() => handleWorkflowChange(item.id)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors",
+                            active
+                              ? "border-[#1A1D24] bg-[#1A1D24] text-white"
+                              : "border-[#E5E0D6] bg-[#FAF8F4] text-[#4A4E58] hover:border-[#D4CEC2] hover:text-[#1A1D24]"
+                          )}
+                        >
+                          <span>{item.name}</span>
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{item.description}</TooltipContent>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {workflow?.requires_source_image && (
+            <div className="space-y-1.5">
+              <Label>{dict.studio.sourceImage}</Label>
+              <p className="text-[11px] text-[#62666F]">{dict.studio.sourceImageHint}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center rounded-md border border-[#E5E0D6] bg-[#FAF8F4] px-3 py-1.5 text-xs">
+                  {dict.studio.sourceImageUpload}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={async (event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (!file) return;
+                      try {
+                        const res = await uploadsApi.create(file);
+                        setSourceUploadId(res.upload.id);
+                        setSourceImageId(null);
+                        setSourcePreview(res.upload.url);
+                      } catch (err) {
+                        setSubmitError(
+                          err instanceof ApiError ? err.detail : "Upload failed"
+                        );
+                      }
+                    }}
+                  />
+                </label>
+                <Select
+                  value={sourceImageId ?? ""}
+                  onValueChange={(value) => {
+                    setSourceImageId(value || null);
+                    setSourceUploadId(null);
+                    const chosen = galleryChoices.find((img) => img.id === value);
+                    setSourcePreview(chosen?.thumb_url ?? null);
+                  }}
+                >
+                  <SelectTrigger className="h-8 w-[180px] text-xs">
+                    <SelectValue placeholder={dict.studio.sourceImageGallery} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {galleryChoices.map((img) => (
+                      <SelectItem key={img.id} value={img.id}>
+                        {img.id.slice(0, 8)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {sourcePreview && (
+                <img
+                  src={sourcePreview}
+                  alt=""
+                  className="h-20 w-20 rounded-md border border-[#E5E0D6] object-cover"
+                />
+              )}
+            </div>
+          )}
+
           {/* Inline Variant Pills */}
           <div className="space-y-1.5">
             <Label>{dict.studio.variantLabel}</Label>
@@ -1251,6 +1415,59 @@ export function StudioView({
                       />
                     </div>
                   </div>
+
+                  {workflow.supports_denoise && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <Label className="text-[11px]">{dict.studio.denoise}</Label>
+                        <span className="font-mono text-xs tabular-nums">
+                          {denoise.toFixed(2)}
+                        </span>
+                      </div>
+                      <Slider
+                        min={workflow.bounds.min_denoise ?? 0.05}
+                        max={workflow.bounds.max_denoise ?? 1}
+                        step={0.05}
+                        value={[denoise]}
+                        onValueChange={([v]) => setDenoise(v)}
+                      />
+                    </div>
+                  )}
+
+                  {workflow.supports_hires && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px]">{dict.studio.hiresScale}</Label>
+                          <span className="font-mono text-xs tabular-nums">
+                            {hiresScale.toFixed(2)}
+                          </span>
+                        </div>
+                        <Slider
+                          min={workflow.bounds.min_hires_scale ?? 1}
+                          max={workflow.bounds.max_hires_scale ?? 2}
+                          step={0.05}
+                          value={[hiresScale]}
+                          onValueChange={([v]) => setHiresScale(v)}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px]">{dict.studio.hiresDenoise}</Label>
+                          <span className="font-mono text-xs tabular-nums">
+                            {hiresDenoise.toFixed(2)}
+                          </span>
+                        </div>
+                        <Slider
+                          min={workflow.bounds.min_denoise ?? 0.05}
+                          max={workflow.bounds.max_denoise ?? 1}
+                          step={0.05}
+                          value={[hiresDenoise]}
+                          onValueChange={([v]) => setHiresDenoise(v)}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {/* Sampler & Scheduler */}
                   <div className="grid grid-cols-2 gap-3">

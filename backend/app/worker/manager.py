@@ -34,7 +34,7 @@ from app.config import Settings
 from app.db import Database
 from app.storage.outbox import ImageStoreService
 from app.worker.ssh_tunnel import ControlMasterTunnel, find_free_ports
-from app.workflows.registry import LoraSelection, WorkflowRegistry
+from app.workflows.registry import LoraSelection, WorkflowRegistry, variant_weights
 
 
 def _load_vm_bootstrap_module(scripts_dir: Path) -> Any:
@@ -58,6 +58,7 @@ class ManagedWorkerState:
     comfy_port: int
     wd_port: int
     cached_files: set[str] = field(default_factory=set)
+    comfy_commit: str = ""
     last_activity_monotonic: float = field(default_factory=time.monotonic)
 
 
@@ -429,7 +430,7 @@ class WorkerManager:
         try:
             wf = self.workflows.get(workflow_id).manifest
             vspec = wf.variants[variant]
-            weights = [w.model_dump() for w in [*wf.shared_weights, vspec.weight]]
+            weights = [w.model_dump() for w in variant_weights(wf, vspec)]
 
             vm_boot = _load_vm_bootstrap_module(self.settings.scripts_dir)
             wd_src = (self.settings.scripts_dir / "vm_watchdog.py").read_text(encoding="utf-8")
@@ -485,6 +486,7 @@ class WorkerManager:
                 comfy_port=comfy_port,
                 wd_port=wd_port,
                 cached_files=cached,
+                comfy_commit=wf.comfyui_commit,
             )
             await self.events.publish(
                 "worker.updated",
@@ -516,9 +518,12 @@ class WorkerManager:
         user_id: str,
     ) -> ManagedWorkerState | None:
         async with self._worker_lock:
+            requested_commit = self.workflows.get(workflow_id).manifest.comfyui_commit
             if self._active is not None:
                 if self._active.session.gpu_type != gpu_type.upper():
                     await self._teardown_active_worker_unlocked(reason="gpu_switch")
+                elif self._active.comfy_commit and self._active.comfy_commit != requested_commit:
+                    await self._teardown_active_worker_unlocked(reason="comfy_commit_switch")
                 elif self._active.tunnel.is_alive():
                     try:
                         await self._active.comfy.system_stats()
@@ -555,7 +560,7 @@ class WorkerManager:
         vspec = manifest.variants[variant]
         required_files: list[dict[str, Any]] = []
 
-        for weight in [*manifest.shared_weights, vspec.weight]:
+        for weight in variant_weights(manifest, vspec):
             if weight.target_path not in worker.cached_files:
                 required_files.append(
                     {
@@ -564,6 +569,7 @@ class WorkerManager:
                         "repo_path": weight.repo_path,
                         "target_path": weight.target_path,
                         "sha256": weight.sha256,
+                        "revision": weight.revision,
                     }
                 )
 
@@ -602,6 +608,40 @@ class WorkerManager:
             "UPDATE workers SET cached_files = ? WHERE id = ?",
             (json.dumps(sorted(worker.cached_files)), worker.worker_id),
         )
+
+    async def _prepare_source_image(
+        self,
+        worker: ManagedWorkerState,
+        *,
+        user_id: str,
+        is_admin: bool,
+        params: dict[str, Any],
+    ) -> str | None:
+        upload_id = params.get("source_upload_id")
+        image_id = params.get("source_image_id")
+        if not upload_id and not image_id:
+            return None
+
+        if upload_id:
+            row = await self.db.fetchone("SELECT * FROM source_uploads WHERE id = ?", (upload_id,))
+            if row is None:
+                raise RuntimeError(f"Source upload {upload_id} was removed before execution")
+            if str(row["user_id"]) != user_id and not is_admin:
+                raise RuntimeError("Source upload is not readable by this job owner")
+            data = Path(str(row["path"])).read_bytes()
+            filename = f"{upload_id}_{row['filename']}"
+            content_type = str(row["content_type"])
+        else:
+            row = await self.db.fetchone("SELECT * FROM images WHERE id = ?", (image_id,))
+            if row is None:
+                raise RuntimeError(f"Source image {image_id} was removed before execution")
+            if str(row["user_id"]) != user_id and not is_admin:
+                raise RuntimeError("Source image is not readable by this job owner")
+            data = await self.image_store.read_original_bytes(dict(row))
+            filename = f"{image_id}.png"
+            content_type = "image/png"
+
+        return await worker.comfy.upload_image(filename, data, content_type)
 
     async def process_next_job_once(self) -> bool:
         job_row = await self.db.fetchone(
@@ -710,6 +750,12 @@ class WorkerManager:
                 return True
 
             seed = int(params.get("seed") or random.randint(1, 2**31 - 1))
+            source_image_name = await self._prepare_source_image(
+                worker,
+                user_id=user_id,
+                is_admin=is_admin,
+                params=params,
+            )
             graph = self.workflows.render_prompt_graph(
                 workflow_id=workflow_id,
                 variant=variant,
@@ -726,6 +772,11 @@ class WorkerManager:
                 seed=seed,
                 loras=lora_selections,
                 filename_prefix=f"job_{job_id[:8]}",
+                denoise=params.get("denoise"),
+                source_image_name=source_image_name,
+                hires_scale=params.get("hires_scale"),
+                hires_denoise=params.get("hires_denoise"),
+                hires_steps=params.get("hires_steps"),
             )
 
             client_id = str(uuid.uuid4())

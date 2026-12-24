@@ -124,10 +124,11 @@ flowchart LR
 ### 3.3 Workflow Registry（插件化 ComfyUI 工作流）
 
 ```text
-workflows/
-└── anima/
-    ├── manifest.yaml        # 变体、权重来源、GPU 要求、表单 Schema、节点绑定规则
-    └── workflow_api.json    # ComfyUI API Format 图
+workflows/<id>/
+├── manifest.yaml        # 变体、权重来源、GPU 要求、表单 Schema、节点绑定规则
+└── workflow_api.json    # ComfyUI API Format 图
+
+当前包：anima、z-image-turbo、flux2、qwen-image、hires-fix、img2img
 ```
 
 - **一个包、变体做成参数**：`variant` 枚举，权重均来自 Hugging Face `circlestone-labs/Anima`（`split_files/` 布局）：
@@ -138,10 +139,18 @@ workflows/
   | `base`（管理员可见） | `diffusion_models/anima-base-v1.0.safetensors` | 约 30–35 步 | 未精调底模，多用于 LoRA 训练 / 对照 |
   | 公共 | `text_encoders/qwen_3_06b_base.safetensors`、`vae/qwen_image_vae.safetensors` | — | 所有变体共用 |
   具体文件名、ComfyUI commit 与 SHA256 已写入 `workflows/anima/manifest.yaml`，升级需显式改 manifest。
-- **按需拉取**：Worker 记录已缓存的文件；切换变体时只补下缺失文件。
+- **按需拉取**：Worker 记录已缓存的文件；切换变体时只补下缺失文件。切换到不同 ComfyUI commit 的包时，会拆掉当前 Worker 并按该包锁定的 commit 重新 bootstrap。
 - **提示词说明**：Anima 使用 Qwen3-0.6B 文本编码器，`(tag:1.3)` / `((tag))` 这类 CLIP 权重语法**不生效**，前端在输入框给出提示，建议 Danbooru 标签 + 自然语言混写。
 - **LoRA**：只有**管理员**可登记 LoRA（来源限 Hugging Face / Civitai，Civitai 令牌走环境变量），普通用户只能从已登记列表中选择；文件名清洗、单文件大小上限；执行前按需下载到 `/content/ComfyUI/models/loras/`，在提交前 patch 进 `workflow_api.json`（支持强度与多 LoRA 串联）。当前没有预览图字段，也没有预缓存管理页。
-- **扩展**：新模型（Z-Image-Turbo、FLUX.2、Qwen-Image、Hires Fix、img2img）仍属 Phase 2，当前仓库只有 `workflows/anima/`。
+- **Phase 2 工作流包**（默认 GPU 均为 L4，禁止回退 T4）：
+  | 包 | 默认变体 | 权重来源 | 锁定 |
+  | :--- | :--- | :--- | :--- |
+  | `z-image-turbo` | `int8`（另有 `bf16`） | `Comfy-Org/Z-Image-Turbo` | revision `6fc90a3b1b653e935a0d175e260736de25b84df5`，ComfyUI `908b255d84823bcd8449ce149bdd1ef3706a6490` |
+  | `flux2` | `klein`（另有 `klein_raw`） | `Comfy-Org/Flux-2-Klein-4B` | revision `5b3abca5c0dc1ecd4eaf3340868d09063fc1c965`，同一 ComfyUI commit |
+  | `qwen-image` | `fp8` | `Comfy-Org/Qwen-Image_ComfyUI` | revision `1f12b17be14c89b026c51a91d67c32f84bb047bc`，同一 ComfyUI commit |
+  | `hires-fix` | Anima `turbo` / `aesthetic` | `circlestone-labs/Anima` | 与 Anima 相同 SHA256 与 ComfyUI `4a4b3409792d499cc36626d76a24fe425f40b5e7` |
+  | `img2img` | Anima `turbo` / `aesthetic` | `circlestone-labs/Anima` | 同上；源图来自本人上传或本人图库，读隔离仍然生效 |
+  各文件的 filename、SHA256 与 size 写在对应 `manifest.yaml`。FLUX.2 选用 Klein 4B，以便成员默认 L4 能加载；完整 FLUX.2 Dev 权重体积超出该档位。
 
 ### 3.4 Storage Adapter（本地主存储 + Outbox）
 
@@ -254,7 +263,7 @@ sequenceDiagram
 | Health | `GET /api/health` | 返回 `status` 与当前应用版本 |
 | Auth | `GET /api/auth/status`、`/me`；`POST /api/auth/setup`、`/login`、`/register`、`/logout`、`/change-password` | 登录态、鉴权模式、剩余配额；邀请码注册 |
 | Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
-| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员） | 表单 Schema；LoRA 列表与登记。当前无自定义工作流导入 API |
+| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；LoRA 列表与登记；img2img 源图。上传读取遵守成员读隔离。当前无自定义工作流导入 API |
 | Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。成员只能列出和读取自己的任务与提示词；管理员可读全站任务。取消仍限本人或管理员 |
 | Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。成员只能列出和读取自己的缩略图与原图；管理员可读全部。收藏/删除仍限本人或管理员 |
 | Pool & Admin | `GET/POST/PATCH/DELETE /api/pool/accounts`；`POST /api/pool/accounts/refresh`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`GET/POST/DELETE /api/admin/invites`；`GET/PATCH /api/admin/users` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码、配额与 GPU 授权 |
@@ -281,7 +290,7 @@ colab-canvas/
 │   ├── tests/
 │   └── pyproject.toml      # 锁定 google-colab-cli==0.8.0，版本 0.2.4
 ├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui，package.json 版本 0.2.4
-├── workflows/anima/
+├── workflows/              # anima、z-image-turbo、flux2、qwen-image、hires-fix、img2img
 ├── scripts/
 │   ├── deploy.sh           # 一键本地部署；loopback 绑定；保留已有数据
 │   ├── vm_bootstrap.py     # 经 colab exec 在 kernel 内执行

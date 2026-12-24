@@ -29,7 +29,7 @@ Current documented release: **v0.2.4**.
 
 - **Bring your own paid Colab GPUs**: import encrypted ADC credentials, rotate healthy accounts, and keep idle cost at zero VMs when the queue is empty.
 - **Single-worker FIFO studio**: one managed GPU at a time, ComfyUI cold start, ControlMaster SSH, and three-layer Cost Guard (idle timer, in-VM watchdog, reconcile).
-- **Anima workflow pack**: `turbo` / `aesthetic`, admin-only `base`, batch 1–4, and admin-registered LoRAs.
+- **Workflow packs**: Anima (`turbo` / `aesthetic`, admin-only `base`), Z-Image-Turbo, FLUX.2 Klein 4B, Qwen-Image, Hires Fix, and img2img. Each pack pins Hugging Face repo, filename, SHA256, revision when published, and a ComfyUI commit. Batch 1–4 and admin-registered LoRAs stay available where the pack allows them.
 - **Bilingual UI**: Chinese and English, plus an OpenAI-compatible assistant and a member account page.
 - **GPU tiers**: members default to **L4 only**. Admins may grant **A100** or **G4**. **T4 is never offered in the UI.**
 - **Local-disk primary storage**: thumbnails, originals, SQLite, and the outbox live on the data volume. Google Drive remains deferred.

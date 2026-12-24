@@ -42,6 +42,12 @@ class CreateJobRequest(BaseModel):
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
     lora_ids: list[LoraInput] = Field(default_factory=list)
     gpu_type: str = "L4"
+    denoise: float | None = Field(default=None, ge=0.0, le=1.0)
+    source_image_id: str | None = None
+    source_upload_id: str | None = None
+    hires_scale: float | None = Field(default=None, ge=1.0, le=2.0)
+    hires_denoise: float | None = Field(default=None, ge=0.0, le=1.0)
+    hires_steps: int | None = Field(default=None, ge=1, le=60)
 
 
 def _format_job_row(
@@ -147,6 +153,36 @@ async def submit_job(
         body.seed if body.seed is not None else random.randint(1, 2**31 - 1)
     )
 
+    source_image_name: str | None = None
+    if body.source_upload_id:
+        upload_row = await db.fetchone(
+            "SELECT * FROM source_uploads WHERE id = ?", (body.source_upload_id,)
+        )
+        if upload_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown source upload '{body.source_upload_id}'",
+            )
+        if str(upload_row["user_id"]) != user.id and not user.is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the upload owner or an admin can use this source image",
+            )
+        source_image_name = str(upload_row["filename"])
+    elif body.source_image_id:
+        image_row = await db.fetchone("SELECT * FROM images WHERE id = ?", (body.source_image_id,))
+        if image_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown source image '{body.source_image_id}'",
+            )
+        if str(image_row["user_id"]) != user.id and not user.is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the image owner or an admin can use this source image",
+            )
+        source_image_name = f"{body.source_image_id}.png"
+
     # Dry-run graph render validates workflow, variant (incl. admin_only), bounds & LoRAs
     workflows.render_prompt_graph(
         workflow_id=body.workflow_id,
@@ -163,6 +199,11 @@ async def submit_job(
         scheduler=body.scheduler,
         seed=resolved_seed,
         loras=lora_selections,
+        denoise=body.denoise,
+        source_image_name=source_image_name,
+        hires_scale=body.hires_scale,
+        hires_denoise=body.hires_denoise,
+        hires_steps=body.hires_steps,
     )
 
     gpu_type = body.gpu_type.strip().upper()
@@ -190,6 +231,12 @@ async def submit_job(
         "loras": stored_loras,
         "gpu_type": gpu_type,
         "is_admin": user.is_admin,
+        "denoise": body.denoise,
+        "source_image_id": body.source_image_id,
+        "source_upload_id": body.source_upload_id,
+        "hires_scale": body.hires_scale,
+        "hires_denoise": body.hires_denoise,
+        "hires_steps": body.hires_steps,
     }
 
     await db.execute(

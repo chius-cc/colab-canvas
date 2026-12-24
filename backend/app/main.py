@@ -18,6 +18,7 @@ from app.api.images import router as images_router
 from app.api.jobs import router as jobs_router
 from app.api.loras import router as loras_router
 from app.api.pool import router as pool_router
+from app.api.uploads import router as uploads_router
 from app.api.workflows import router as workflows_router
 from app.auth.cf_access import CloudflareAccessVerifier
 from app.auth.service import ensure_initial_admin
@@ -155,6 +156,7 @@ def create_app(
     app.include_router(workflows_router)
     app.include_router(loras_router)
     app.include_router(images_router)
+    app.include_router(uploads_router)
     app.include_router(jobs_router)
     app.include_router(pool_router)
     app.include_router(events_router)

@@ -29,7 +29,7 @@
 
 - **自带付费 Colab GPU**：导入加密 ADC 凭据，按健康账号轮换；队列为空时目标为 0 台活跃 VM。
 - **单 Worker FIFO 工作室**：同一时刻一台受管 GPU，ComfyUI 冷启动，ControlMaster SSH，以及三层 Cost Guard（空闲计时、VM 内 Watchdog、对账）。
-- **Anima 工作流包**：`turbo` / `aesthetic`，管理员可见 `base`，Batch 1–4，管理员登记的 LoRA。
+- **工作流包**：Anima（`turbo` / `aesthetic`，管理员可见 `base`）、Z-Image-Turbo、FLUX.2 Klein 4B、Qwen-Image、Hires Fix 与 img2img。每个包锁定 Hugging Face 仓库、文件名、SHA256、上游公布的 revision，以及 ComfyUI commit。支持的包仍可 Batch 1–4，并使用管理员登记的 LoRA。
 - **双语界面**：中文与英文，另有 OpenAI 兼容助手与成员个人中心。
 - **GPU 档位**：成员默认**仅 L4**。管理员可授权 **A100** 或 **G4**。**UI 不提供 T4。**
 - **主存储为本地盘**：缩略图、原图、SQLite 与 Outbox 落在数据卷。Google Drive 继续延期。

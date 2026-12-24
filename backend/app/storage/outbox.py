@@ -114,6 +114,13 @@ class ImageStoreService:
         assert row is not None
         return dict(row)
 
+    async def read_original_bytes(self, image_row: dict[str, Any]) -> bytes:
+        stream = await self.open_original_stream(image_row)
+        chunks: list[bytes] = []
+        async for chunk in stream.chunks:
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     async def open_original_stream(
         self, image_row: dict[str, Any], range_header: str | None = None
     ) -> StreamResult:

@@ -2,15 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from typing import Any
 
 import httpx
 
+from app.colab.gateway import AssignedSession
 from app.main import create_app
 from tests.conftest import make_png_bytes, make_test_settings
 from tests.test_worker_and_jobs_e2e import FakeComfyClient, FakeTunnel, FakeWorkerGateway
+
+
+class SlowKernelGateway(FakeWorkerGateway):
+    def __init__(self, *args: Any, delay: float = 0.2, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.delay = delay
+        self.in_flight = 0
+        self.max_in_flight = 0
+
+    async def exec_in_kernel(
+        self, session: AssignedSession, code: str, *, timeout: float = 600.0
+    ) -> str:
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(self.delay)
+            return await super().exec_in_kernel(session, code, timeout=timeout)
+        finally:
+            self.in_flight -= 1
 
 
 def _sample_adc(tag: str) -> dict[str, Any]:
@@ -387,3 +408,85 @@ async def test_reconcile_resets_cached_loras_when_last_worker_stops(tmp_path) ->
         await app.state.worker_manager.reset_stale_precache_if_no_worker()
         reset = (await client.get("/api/loras")).json()["loras"][0]
         assert reset["cache_status"] == "pending"
+
+
+async def test_precache_serializes_kernel_work_and_blocks_idle_teardown(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+        worker_idle_timeout_seconds=0,
+    )
+    gw = SlowKernelGateway(ssh_dir=tmp_path / "data" / "ssh", delay=0.25)
+    gw.mode_by_token = {"rtoken-ok": "ok"}
+    fake_comfy = FakeComfyClient(make_png_bytes(64, 64))
+
+    app = create_app(
+        settings,
+        colab_gateway=gw,
+        comfy_client_factory=lambda _url: fake_comfy,
+        tunnel_factory=lambda **kw: FakeTunnel(**kw),
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await _login(client, "admin@example.com", "adminpassword123")
+        created = await client.post(
+            "/api/loras",
+            json={
+                "name": "Serialized Precache",
+                "source_type": "hf",
+                "source_url": "https://huggingface.co/circlestone-labs/Anima-Official-LoRAs/resolve/main/serialized.safetensors",
+                "filename": "serialized.safetensors",
+            },
+        )
+        lora_id = created.json()["lora"]["id"]
+        await client.post(
+            "/api/pool/accounts",
+            json={"label": "AccOk", "adc_json": _sample_adc("ok"), "priority": 10},
+        )
+        first = await client.post(
+            "/api/jobs",
+            json={
+                "workflow_id": "anima",
+                "variant": "turbo",
+                "prompt": "1girl, warm worker",
+                "seed": 1,
+            },
+        )
+        assert first.status_code == 202
+        assert await app.state.worker_manager.process_next_job_once() is True
+        await app.state.worker_manager.wait_for_precache()
+        gw.max_in_flight = 0
+
+        pending = await client.post(f"/api/loras/{lora_id}/precache")
+        assert pending.status_code == 200
+        assert pending.json()["lora"]["cache_status"] == "pending"
+
+        await asyncio.sleep(0.05)
+        await app.state.worker_manager.heartbeat_and_idle_step()
+        assert app.state.worker_manager._active is not None
+
+        second = await client.post(
+            "/api/jobs",
+            json={
+                "workflow_id": "anima",
+                "variant": "turbo",
+                "prompt": "1girl, queued during precache",
+                "seed": 2,
+            },
+        )
+        assert second.status_code == 202
+        job_task = asyncio.create_task(app.state.worker_manager.process_next_job_once())
+        await app.state.worker_manager.wait_for_precache()
+        assert await job_task is True
+        assert gw.max_in_flight == 1
+        listed = (await client.get("/api/loras")).json()["loras"][0]
+        assert listed["cache_status"] == "cached"
+        job_detail = (await client.get(f"/api/jobs/{second.json()['job']['id']}")).json()["job"]
+        assert job_detail["status"] == "completed"

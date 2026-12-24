@@ -121,10 +121,12 @@ class WorkerManager:
         self._active_job_id: str | None = None
         self._job_stages: dict[str, dict[str, str]] = {}
         self._worker_lock = asyncio.Lock()
+        self._kernel_lock = asyncio.Lock()
         self._queue_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
         self._precache_task: asyncio.Task[None] | None = None
+        self._precache_active = False
 
     def get_job_stage(self, job_id: str) -> tuple[str | None, str | None]:
         entry = self._job_stages.get(job_id)
@@ -287,6 +289,9 @@ class WorkerManager:
                 "SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'booting', 'running')"
             )
             if qrow and int(qrow["cnt"]) > 0:
+                return
+
+            if self._precache_active or self._kernel_lock.locked():
                 return
 
             idle_for = time.monotonic() - worker.last_activity_monotonic
@@ -490,11 +495,14 @@ class WorkerManager:
                 wd_src,
             )
             boot_bytes = sum(int(item.get("size_bytes") or 0) for item in weights)
-            await self.gateway.exec_in_kernel(
-                sess,
-                boot_code,
-                timeout=weight_sync_timeout_seconds(boot_bytes, minimum=_BOOTSTRAP_TIMEOUT_MIN),
-            )
+            async with self._kernel_lock:
+                await self.gateway.exec_in_kernel(
+                    sess,
+                    boot_code,
+                    timeout=weight_sync_timeout_seconds(
+                        boot_bytes, minimum=_BOOTSTRAP_TIMEOUT_MIN
+                    ),
+                )
 
             await self._set_job_stage(
                 job_id,
@@ -623,7 +631,8 @@ class WorkerManager:
             _required_files_bytes(required_files),
             minimum=_ENSURE_FILES_TIMEOUT_MIN,
         )
-        await self.gateway.exec_in_kernel(worker.session, code, timeout=timeout)
+        async with self._kernel_lock:
+            await self.gateway.exec_in_kernel(worker.session, code, timeout=timeout)
         for item in required_files:
             worker.cached_files.add(item["target_path"])
         await self.db.execute(
@@ -730,17 +739,27 @@ class WorkerManager:
         )
 
     async def _run_lora_precache_once(self) -> None:
-        worker = self._active
-        if worker is None or self._active_job_id is not None:
-            return
-        qrow = await self.db.fetchone(
-            "SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'booting', 'running')"
-        )
-        if qrow and int(qrow["cnt"]) > 0:
-            return
-        if not worker.tunnel.is_alive():
-            return
-        await self._precache_requested_loras_unlocked(worker)
+        async with self._worker_lock:
+            worker = self._active
+            if worker is None or self._active_job_id is not None:
+                return
+            qrow = await self.db.fetchone(
+                "SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'booting', 'running')"
+            )
+            if qrow and int(qrow["cnt"]) > 0:
+                return
+            if not worker.tunnel.is_alive():
+                return
+            self._precache_active = True
+            worker.last_activity_monotonic = time.monotonic()
+        try:
+            if self._active is not worker or self._active_job_id is not None:
+                return
+            await self._precache_requested_loras_unlocked(worker)
+        finally:
+            self._precache_active = False
+            if self._active is worker:
+                worker.last_activity_monotonic = time.monotonic()
 
     async def request_lora_precache(self, lora_id: str) -> Any:
         row = await self.db.fetchone("SELECT * FROM loras WHERE id = ?", (lora_id,))

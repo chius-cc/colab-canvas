@@ -124,6 +124,12 @@ interface PersistedStudioDraft {
   batchSize: number;
   gpuType: GpuTier;
   selectedLoras: LoraInput[];
+  denoise: number;
+  hiresScale: number;
+  hiresDenoise: number;
+  hiresSteps: number | null;
+  sourceImageId: string | null;
+  sourceUploadId: string | null;
 }
 
 function draftStorageKey(userId: string): string {
@@ -221,6 +227,7 @@ export function StudioView({
   const [denoise, setDenoise] = useState(0.55);
   const [hiresScale, setHiresScale] = useState(1.5);
   const [hiresDenoise, setHiresDenoise] = useState(0.45);
+  const [hiresSteps, setHiresSteps] = useState<number | null>(null);
   const [sourceUploadId, setSourceUploadId] = useState<string | null>(null);
   const [sourceImageId, setSourceImageId] = useState<string | null>(null);
   const [sourcePreview, setSourcePreview] = useState<string | null>(null);
@@ -374,12 +381,65 @@ export function StudioView({
           .slice(0, targetWf.max_loras);
         setSelectedLoras(validLoras);
       }
+      if (typeof saved.denoise === "number" && Number.isFinite(saved.denoise)) {
+        setDenoise(
+          Math.min(
+            b.max_denoise ?? 1,
+            Math.max(b.min_denoise ?? 0.05, saved.denoise)
+          )
+        );
+      } else {
+        setDenoise(defaults?.denoise ?? 1);
+      }
+      if (typeof saved.hiresScale === "number" && Number.isFinite(saved.hiresScale)) {
+        setHiresScale(
+          Math.min(
+            b.max_hires_scale ?? 2,
+            Math.max(b.min_hires_scale ?? 1, saved.hiresScale)
+          )
+        );
+      } else {
+        setHiresScale(defaults?.hires_scale ?? 1.5);
+      }
+      if (
+        typeof saved.hiresDenoise === "number" &&
+        Number.isFinite(saved.hiresDenoise)
+      ) {
+        setHiresDenoise(
+          Math.min(
+            b.max_denoise ?? 1,
+            Math.max(b.min_denoise ?? 0.05, saved.hiresDenoise)
+          )
+        );
+      } else {
+        setHiresDenoise(defaults?.hires_denoise ?? 0.45);
+      }
+      setHiresSteps(
+        typeof saved.hiresSteps === "number" && Number.isFinite(saved.hiresSteps)
+          ? Math.round(saved.hiresSteps)
+          : defaults?.hires_steps ?? null
+      );
+      setSourceImageId(
+        typeof saved.sourceImageId === "string" ? saved.sourceImageId : null
+      );
+      setSourceUploadId(
+        typeof saved.sourceUploadId === "string" ? saved.sourceUploadId : null
+      );
+      if (typeof saved.sourceImageId === "string") {
+        setSourcePreview(`/api/images/${saved.sourceImageId}/thumb`);
+      } else if (typeof saved.sourceUploadId === "string") {
+        setSourcePreview(`/api/uploads/${saved.sourceUploadId}`);
+      }
     } else if (defaults) {
       setSteps(defaults.steps);
       setCfg(defaults.cfg);
       setSamplerName(defaults.sampler_name);
       setScheduler(defaults.scheduler);
       setNegativePrompt(defaults.negative_prompt);
+      setDenoise(defaults.denoise ?? 1);
+      setHiresScale(defaults.hires_scale ?? 1.5);
+      setHiresDenoise(defaults.hires_denoise ?? 0.45);
+      setHiresSteps(defaults.hires_steps ?? null);
       if (preset) {
         setDimensions(preset.width, preset.height);
       }
@@ -422,6 +482,12 @@ export function StudioView({
         batchSize,
         gpuType,
         selectedLoras,
+        denoise,
+        hiresScale,
+        hiresDenoise,
+        hiresSteps,
+        sourceImageId,
+        sourceUploadId,
       };
       window.localStorage.setItem(
         draftStorageKey(user.id),
@@ -448,6 +514,12 @@ export function StudioView({
     batchSize,
     gpuType,
     selectedLoras,
+    denoise,
+    hiresScale,
+    hiresDenoise,
+    hiresSteps,
+    sourceImageId,
+    sourceUploadId,
   ]);
 
   // Apply Remix or Copilot Recipe draft
@@ -537,6 +609,52 @@ export function StudioView({
       if (matchedGpu) setGpuType(matchedGpu);
     }
 
+    if (pendingDraft.denoise !== undefined && pendingDraft.denoise !== null) {
+      setDenoise(
+        Math.min(
+          b.max_denoise ?? 1,
+          Math.max(b.min_denoise ?? 0.05, pendingDraft.denoise)
+        )
+      );
+    } else if (defaults) {
+      setDenoise(defaults.denoise ?? 1);
+    }
+    if (pendingDraft.hires_scale !== undefined && pendingDraft.hires_scale !== null) {
+      setHiresScale(
+        Math.min(
+          b.max_hires_scale ?? 2,
+          Math.max(b.min_hires_scale ?? 1, pendingDraft.hires_scale)
+        )
+      );
+    } else if (defaults) {
+      setHiresScale(defaults.hires_scale ?? 1.5);
+    }
+    if (
+      pendingDraft.hires_denoise !== undefined &&
+      pendingDraft.hires_denoise !== null
+    ) {
+      setHiresDenoise(
+        Math.min(
+          b.max_denoise ?? 1,
+          Math.max(b.min_denoise ?? 0.05, pendingDraft.hires_denoise)
+        )
+      );
+    } else if (defaults) {
+      setHiresDenoise(defaults.hires_denoise ?? 0.45);
+    }
+    if (pendingDraft.hires_steps !== undefined) {
+      setHiresSteps(pendingDraft.hires_steps);
+    } else if (defaults) {
+      setHiresSteps(defaults.hires_steps ?? null);
+    }
+    setSourceImageId(pendingDraft.source_image_id ?? null);
+    setSourceUploadId(pendingDraft.source_upload_id ?? null);
+    if (pendingDraft.source_image_id) {
+      setSourcePreview(`/api/images/${pendingDraft.source_image_id}/thumb`);
+    } else if (pendingDraft.source_upload_id) {
+      setSourcePreview(`/api/uploads/${pendingDraft.source_upload_id}`);
+    }
+
     if (pendingDraft.sourceLabel) {
       setDraftNotice(
         canUseRequested
@@ -617,6 +735,7 @@ export function StudioView({
     setDenoise(spec.defaults.denoise ?? 1);
     setHiresScale(spec.defaults.hires_scale ?? 1.5);
     setHiresDenoise(spec.defaults.hires_denoise ?? 0.45);
+    setHiresSteps(spec.defaults.hires_steps ?? null);
     setInitializedKey(`${workflow.id}:${nextVariant}`);
   };
 
@@ -643,6 +762,7 @@ export function StudioView({
       setDenoise(spec.defaults.denoise ?? 1);
       setHiresScale(spec.defaults.hires_scale ?? 1.5);
       setHiresDenoise(spec.defaults.hires_denoise ?? 0.45);
+      setHiresSteps(spec.defaults.hires_steps ?? null);
     }
     const preset = nextWf.resolution_presets[0];
     if (preset) {
@@ -737,6 +857,7 @@ export function StudioView({
         source_upload_id: workflow.requires_source_image ? sourceUploadId : null,
         hires_scale: workflow.supports_hires ? hiresScale : null,
         hires_denoise: workflow.supports_hires ? hiresDenoise : null,
+        hires_steps: workflow.supports_hires ? hiresSteps : null,
       });
       onJobSubmitted(res.job);
       setSelectedJobId(res.job.id);
@@ -818,6 +939,53 @@ export function StudioView({
     const upperGpu = (job.params.gpu_type || "L4").toUpperCase();
     const matchedGpu = allowedGpus.find((g) => g === upperGpu);
     if (matchedGpu) setGpuType(matchedGpu);
+    if (job.params.denoise !== undefined && job.params.denoise !== null) {
+      setDenoise(
+        Math.min(
+          b.max_denoise ?? 1,
+          Math.max(b.min_denoise ?? 0.05, job.params.denoise)
+        )
+      );
+    } else if (defaults) {
+      setDenoise(defaults.denoise ?? 1);
+    }
+    if (job.params.hires_scale !== undefined && job.params.hires_scale !== null) {
+      setHiresScale(
+        Math.min(
+          b.max_hires_scale ?? 2,
+          Math.max(b.min_hires_scale ?? 1, job.params.hires_scale)
+        )
+      );
+    } else if (defaults) {
+      setHiresScale(defaults.hires_scale ?? 1.5);
+    }
+    if (
+      job.params.hires_denoise !== undefined &&
+      job.params.hires_denoise !== null
+    ) {
+      setHiresDenoise(
+        Math.min(
+          b.max_denoise ?? 1,
+          Math.max(b.min_denoise ?? 0.05, job.params.hires_denoise)
+        )
+      );
+    } else if (defaults) {
+      setHiresDenoise(defaults.hires_denoise ?? 0.45);
+    }
+    setHiresSteps(
+      job.params.hires_steps !== undefined && job.params.hires_steps !== null
+        ? job.params.hires_steps
+        : defaults?.hires_steps ?? null
+    );
+    setSourceImageId(job.params.source_image_id ?? null);
+    setSourceUploadId(job.params.source_upload_id ?? null);
+    if (job.params.source_image_id) {
+      setSourcePreview(`/api/images/${job.params.source_image_id}/thumb`);
+    } else if (job.params.source_upload_id) {
+      setSourcePreview(`/api/uploads/${job.params.source_upload_id}`);
+    } else {
+      setSourcePreview(null);
+    }
     setSubmitError(null);
     promptRef.current?.focus();
   };
@@ -862,6 +1030,12 @@ export function StudioView({
         seed: job.params.seed ?? null,
         lora_ids: validLoras,
         gpu_type: resolvedGpu,
+        denoise: job.params.denoise ?? null,
+        source_image_id: job.params.source_image_id ?? null,
+        source_upload_id: job.params.source_upload_id ?? null,
+        hires_scale: job.params.hires_scale ?? null,
+        hires_denoise: job.params.hires_denoise ?? null,
+        hires_steps: job.params.hires_steps ?? null,
       });
       onJobSubmitted(res.job);
       setSelectedJobId(res.job.id);

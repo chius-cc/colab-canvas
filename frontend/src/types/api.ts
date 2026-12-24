@@ -223,6 +223,12 @@ export interface JobParams {
   loras?: StoredLoraMeta[];
   gpu_type: string;
   is_admin?: boolean;
+  denoise?: number | null;
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
+  hires_scale?: number | null;
+  hires_denoise?: number | null;
+  hires_steps?: number | null;
 }
 
 export interface CreateJobRequest {
@@ -408,6 +414,12 @@ export interface StudioDraft {
   loras?: Array<{ id?: string; filename?: string; name?: string; strength: number }>;
   gpu_type?: string;
   sourceLabel?: string;
+  denoise?: number | null;
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
+  hires_scale?: number | null;
+  hires_denoise?: number | null;
+  hires_steps?: number | null;
 }
 
 export interface StudioContextSnapshot {

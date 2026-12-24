@@ -36,6 +36,33 @@ from app.storage.outbox import ImageStoreService
 from app.worker.ssh_tunnel import ControlMasterTunnel, find_free_ports
 from app.workflows.registry import LoraSelection, WorkflowRegistry, variant_weights
 
+_LARGE_WEIGHT_BYTES = 8 * 1024 * 1024 * 1024
+_ENSURE_FILES_TIMEOUT_MIN = 300.0
+_BOOTSTRAP_TIMEOUT_MIN = 600.0
+_WEIGHT_SYNC_TIMEOUT_MAX = 3600.0
+
+
+def weight_sync_timeout_seconds(total_bytes: int, *, minimum: float) -> float:
+    """Scale kernel download timeout with payload size; large packs get at least 900s."""
+    gib = max(0.0, float(total_bytes) / float(1024**3))
+    timeout = minimum + gib * 45.0
+    if total_bytes >= _LARGE_WEIGHT_BYTES:
+        timeout = max(timeout, 900.0)
+    return max(minimum, min(timeout, _WEIGHT_SYNC_TIMEOUT_MAX))
+
+
+def _required_files_bytes(required_files: list[dict[str, Any]]) -> int:
+    total = 0
+    for item in required_files:
+        raw = item.get("size_bytes")
+        if raw is None:
+            raw = item.get("max_bytes")
+        try:
+            total += max(0, int(raw or 0))
+        except (TypeError, ValueError):
+            continue
+    return total
+
 
 def _load_vm_bootstrap_module(scripts_dir: Path) -> Any:
     path = scripts_dir / "vm_bootstrap.py"
@@ -443,7 +470,12 @@ class WorkerManager:
                 },
                 wd_src,
             )
-            await self.gateway.exec_in_kernel(sess, boot_code, timeout=600.0)
+            boot_bytes = sum(int(item.get("size_bytes") or 0) for item in weights)
+            await self.gateway.exec_in_kernel(
+                sess,
+                boot_code,
+                timeout=weight_sync_timeout_seconds(boot_bytes, minimum=_BOOTSTRAP_TIMEOUT_MIN),
+            )
 
             await self._set_job_stage(
                 job_id,
@@ -570,6 +602,7 @@ class WorkerManager:
                         "target_path": weight.target_path,
                         "sha256": weight.sha256,
                         "revision": weight.revision,
+                        "size_bytes": weight.size_bytes,
                     }
                 )
 
@@ -583,6 +616,7 @@ class WorkerManager:
                         "target_path": rel_target,
                         "sha256": lr.get("sha256"),
                         "max_bytes": lr.get("size_bytes"),
+                        "size_bytes": lr.get("size_bytes"),
                     }
                 )
 
@@ -601,7 +635,11 @@ class WorkerManager:
         code = vm_boot.render_ensure_files_code(
             required_files, civitai_token=self.settings.civitai_api_token
         )
-        await self.gateway.exec_in_kernel(worker.session, code, timeout=300.0)
+        timeout = weight_sync_timeout_seconds(
+            _required_files_bytes(required_files),
+            minimum=_ENSURE_FILES_TIMEOUT_MIN,
+        )
+        await self.gateway.exec_in_kernel(worker.session, code, timeout=timeout)
         for item in required_files:
             worker.cached_files.add(item["target_path"])
         await self.db.execute(

@@ -67,7 +67,8 @@ export function GalleryView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [mineOnly, setMineOnly] = useState(false);
+  const isAdmin = user.role === "admin";
+  const [mineOnly, setMineOnly] = useState(!isAdmin);
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [variantFilter, setVariantFilter] = useState<string>("__all__");
   const [searchInput, setSearchInput] = useState("");
@@ -111,7 +112,7 @@ export function GalleryView({
       const res = await imagesApi.list({
         limit: PAGE_LIMIT,
         offset,
-        mine: mineOnly || undefined,
+        mine: !isAdmin || mineOnly || undefined,
         favorite: favoriteOnly || undefined,
         variant: variantFilter !== "__all__" ? variantFilter : undefined,
         q: searchQuery || undefined,
@@ -126,7 +127,7 @@ export function GalleryView({
     } finally {
       setLoading(false);
     }
-  }, [offset, mineOnly, favoriteOnly, variantFilter, searchQuery]);
+  }, [offset, mineOnly, favoriteOnly, variantFilter, searchQuery, isAdmin]);
 
   useEffect(() => {
     void fetchImages();
@@ -276,38 +277,40 @@ export function GalleryView({
       {/* Minimal Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E0D6] pb-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-0.5 rounded-full border border-[#E5E0D6] bg-[#F2EFE9] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                setOffset(0);
-                setMineOnly(false);
-              }}
-              className={cn(
-                "rounded-full px-3 py-1 font-medium transition-colors",
-                !mineOnly
-                  ? "bg-[#FFFFFF] text-[#1A1D24]"
-                  : "text-[#62666F] hover:text-[#1A1D24]"
-              )}
-            >
-              {dict.gallery.allWorks}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setOffset(0);
-                setMineOnly(true);
-              }}
-              className={cn(
-                "rounded-full px-3 py-1 font-medium transition-colors",
-                mineOnly
-                  ? "bg-[#FFFFFF] text-[#1A1D24]"
-                  : "text-[#62666F] hover:text-[#1A1D24]"
-              )}
-            >
-              {dict.gallery.myWorks}
-            </button>
-          </div>
+          {isAdmin && (
+            <div className="flex items-center gap-0.5 rounded-full border border-[#E5E0D6] bg-[#F2EFE9] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setOffset(0);
+                  setMineOnly(false);
+                }}
+                className={cn(
+                  "rounded-full px-3 py-1 font-medium transition-colors",
+                  !mineOnly
+                    ? "bg-[#FFFFFF] text-[#1A1D24]"
+                    : "text-[#62666F] hover:text-[#1A1D24]"
+                )}
+              >
+                {dict.gallery.allWorks}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOffset(0);
+                  setMineOnly(true);
+                }}
+                className={cn(
+                  "rounded-full px-3 py-1 font-medium transition-colors",
+                  mineOnly
+                    ? "bg-[#FFFFFF] text-[#1A1D24]"
+                    : "text-[#62666F] hover:text-[#1A1D24]"
+                )}
+              >
+                {dict.gallery.myWorks}
+              </button>
+            </div>
+          )}
 
           <div className="w-36">
             <Select

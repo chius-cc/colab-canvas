@@ -834,12 +834,13 @@ export function StudioView({
     [workers]
   );
 
+  const isAdmin = user.role === "admin";
   const visibleJobs = useMemo(() => {
-    if (jobScope === "mine") {
+    if (!isAdmin || jobScope === "mine") {
       return jobs.filter((j) => j.user_id === user.id);
     }
     return jobs;
-  }, [jobs, jobScope, user.id]);
+  }, [jobs, jobScope, user.id, isAdmin]);
 
   const focusedJob = useMemo(() => {
     if (selectedJobId) {
@@ -1535,32 +1536,34 @@ export function StudioView({
             <span className="text-xs font-semibold text-[#1A1D24]">
               {dict.studio.queueTitle}
             </span>
-            <div className="flex items-center gap-1 rounded-full border border-[#E5E0D6] bg-[#F2EFE9] p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setJobScope("mine")}
-                className={cn(
-                  "rounded-full px-2.5 py-0.5 font-medium transition-colors",
-                  jobScope === "mine"
-                    ? "bg-[#FFFFFF] text-[#1A1D24]"
-                    : "text-[#62666F] hover:text-[#1A1D24]"
-                )}
-              >
-                {dict.studio.queueMine}
-              </button>
-              <button
-                type="button"
-                onClick={() => setJobScope("all")}
-                className={cn(
-                  "rounded-full px-2.5 py-0.5 font-medium transition-colors tabular-nums",
-                  jobScope === "all"
-                    ? "bg-[#FFFFFF] text-[#1A1D24]"
-                    : "text-[#62666F] hover:text-[#1A1D24]"
-                )}
-              >
-                {dict.studio.queueAll} ({jobs.length})
-              </button>
-            </div>
+            {isAdmin && (
+              <div className="flex items-center gap-1 rounded-full border border-[#E5E0D6] bg-[#F2EFE9] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setJobScope("mine")}
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5 font-medium transition-colors",
+                    jobScope === "mine"
+                      ? "bg-[#FFFFFF] text-[#1A1D24]"
+                      : "text-[#62666F] hover:text-[#1A1D24]"
+                  )}
+                >
+                  {dict.studio.queueMine}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJobScope("all")}
+                  className={cn(
+                    "rounded-full px-2.5 py-0.5 font-medium transition-colors tabular-nums",
+                    jobScope === "all"
+                      ? "bg-[#FFFFFF] text-[#1A1D24]"
+                      : "text-[#62666F] hover:text-[#1A1D24]"
+                  )}
+                >
+                  {dict.studio.queueAll} ({jobs.length})
+                </button>
+              </div>
+            )}
           </div>
 
           {visibleJobs.length === 0 ? (

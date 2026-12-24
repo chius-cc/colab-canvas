@@ -62,6 +62,14 @@ async def _get_image_or_404(db: Database, image_id: str) -> dict[str, Any]:
     return dict(row)
 
 
+def _require_image_read_access(user: UserRecord, owner_id: str) -> None:
+    if owner_id != user.id and not user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the image owner or an admin can read this image",
+        )
+
+
 @router.get("")
 async def list_images(
     limit: int = Query(default=40, ge=1, le=100),
@@ -75,7 +83,7 @@ async def list_images(
 ) -> dict:
     clauses: list[str] = []
     params: list[Any] = []
-    if mine:
+    if mine or not user.is_admin:
         clauses.append("i.user_id = ?")
         params.append(user.id)
     if variant:
@@ -128,10 +136,11 @@ async def list_images(
 @router.get("/{image_id}/thumb")
 async def get_thumbnail(
     image_id: str,
-    _user: UserRecord = Depends(get_current_user),
+    user: UserRecord = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> FileResponse:
     row = await _get_image_or_404(db, image_id)
+    _require_image_read_access(user, str(row["user_id"]))
     thumb = Path(str(row["thumb_path"]))
     if not thumb.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Thumbnail missing")
@@ -147,10 +156,11 @@ async def get_original(
     image_id: str,
     request: Request,
     range_header: str | None = Header(default=None, alias="Range"),
-    _user: UserRecord = Depends(get_current_user),
+    user: UserRecord = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> Response:
     row = await _get_image_or_404(db, image_id)
+    _require_image_read_access(user, str(row["user_id"]))
     store: ImageStoreService = request.app.state.image_store
 
     try:

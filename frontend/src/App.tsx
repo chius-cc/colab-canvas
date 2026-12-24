@@ -194,9 +194,12 @@ export function App() {
   }, []);
 
   const refreshJobs = useCallback(async () => {
-    const res = await jobsApi.list({ limit: 50 });
+    const res = await jobsApi.list({
+      limit: 50,
+      mine: user?.role === "admin" ? undefined : true,
+    });
     setJobs(res.jobs);
-  }, []);
+  }, [user?.role]);
 
   const refreshLoras = useCallback(async () => {
     const res = await lorasApi.list();
@@ -235,7 +238,7 @@ export function App() {
     const [wfRes, loraRes, jobRes, accRes, wrkRes, aiRes] = await Promise.all([
       workflowsApi.list(),
       lorasApi.list(),
-      jobsApi.list({ limit: 50 }),
+      jobsApi.list({ limit: 50, mine: isAdmin ? undefined : true }),
       isAdmin ? poolApi.listAccounts() : Promise.resolve({ accounts: [] }),
       isAdmin ? poolApi.listWorkers() : Promise.resolve({ workers: [] }),
       assistantApi.status().catch(() => null),

@@ -286,6 +286,13 @@ async def test_gallery_search_query_and_wildcard_escaping(tmp_path) -> None:
             meta={"prompt": "Moonlit pine crane over mountain"},
         )
 
+        # Search across authors as admin; members cannot list other users' images
+        await client.post("/api/auth/logout")
+        await client.post(
+            "/api/auth/login",
+            json={"identifier": "admin@example.com", "password": "adminpassword123"},
+        )
+
         # Case-insensitive prompt match
         res_prompt = (await client.get("/api/images", params={"q": "KYOTO"})).json()
         assert res_prompt["total"] == 1

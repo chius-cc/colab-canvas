@@ -85,11 +85,11 @@ Do not commit real secrets, account credentials, or deployment host details.
 | Admin | `L4`, `A100`, `G4` | G4 is a **grantable** tier, not an automatic fallback |
 | Anyone | T4 forbidden | T4 is rejected by the API and must not appear in `frontend/src/` |
 
-## Isolation (current vs next)
+## Isolation
 
-**Current v0.2.4 behavior is write isolation.** Any signed-in user can list jobs and gallery images, including other members' prompts, thumbnails, and originals. Cancel, favorite, and delete already require the owner or an admin.
+**Members can read only their own jobs, prompts, gallery thumbnails, and originals.** Listing jobs or images, opening a job by id, and fetching another member's thumbnail or original are rejected. Admins still see everything.
 
-**Member read isolation is the next behavior change.** After that change, members will see only their own jobs, prompts, thumbnails, and originals. Admins will still see everything. This documentation pass does not change runtime behavior.
+**Write isolation stays in place.** Cancel, favorite, and delete still require the owner or an admin.
 
 ## Storage
 

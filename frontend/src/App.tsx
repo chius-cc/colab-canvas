@@ -566,8 +566,10 @@ export function App() {
         id: l.id,
         strength: l.strength ?? 0.8,
       })),
+      source_image_id: studioContext?.source_image_id ?? null,
+      source_upload_id: studioContext?.source_upload_id ?? null,
     }),
-    [resolveRecipeWorkflow]
+    [resolveRecipeWorkflow, studioContext?.source_image_id, studioContext?.source_upload_id]
   );
 
   const handleApplyRecipeFromChat = useCallback(
@@ -621,6 +623,22 @@ export function App() {
           strength: Math.min(2, Math.max(-2, item.strength ?? 0.8)),
         }));
 
+      const needsSource = Boolean(wf?.requires_source_image);
+      const sourceImageId = studioContext?.source_image_id ?? null;
+      const sourceUploadId = studioContext?.source_upload_id ?? null;
+      if (needsSource && !sourceImageId && !sourceUploadId) {
+        setPendingDraft(buildDraftFromRecipe(recipe));
+        navigate("studio");
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? { ...m, error: dict.studio.errNoSourceImage }
+              : m
+          )
+        );
+        return;
+      }
+
       try {
         const res = await jobsApi.submit({
           workflow_id: wf?.id ?? resolveRecipeWorkflow()?.id ?? "anima",
@@ -646,6 +664,8 @@ export function App() {
               : null,
           lora_ids: validLoraIds,
           gpu_type: gpuType,
+          source_image_id: needsSource ? sourceImageId : null,
+          source_upload_id: needsSource ? sourceUploadId : null,
         });
 
         setJobs((prev) => [
@@ -675,7 +695,17 @@ export function App() {
         );
       }
     },
-    [user, workflows, loras, refreshMe, resolveRecipeWorkflow, studioContext]
+    [
+      user,
+      workflows,
+      loras,
+      refreshMe,
+      resolveRecipeWorkflow,
+      studioContext,
+      buildDraftFromRecipe,
+      navigate,
+      dict.studio.errNoSourceImage,
+    ]
   );
 
   const openAssistantSettings = useCallback(() => {

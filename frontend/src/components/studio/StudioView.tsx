@@ -704,6 +704,8 @@ export function StudioView({
       batch_size: batchSize,
       gpu_type: gpuType,
       loras: selectedLoras,
+      source_image_id: sourceImageId,
+      source_upload_id: sourceUploadId,
     });
   }, [
     workflow?.id,
@@ -719,6 +721,8 @@ export function StudioView({
     batchSize,
     gpuType,
     selectedLoras,
+    sourceImageId,
+    sourceUploadId,
     onContextChange,
   ]);
 

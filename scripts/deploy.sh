@@ -133,7 +133,7 @@ inspect_local_data() {
   if [ -n "${CANVAS_DATA_DIR:-}" ]; then
     configured_dir="${CANVAS_DATA_DIR}"
   elif [ -f "${ENV_FILE}" ]; then
-    configured_dir="$(awk -F= '/^CANVAS_DATA_DIR=/{print substr($0, index($0,$2)); exit}' "${ENV_FILE}")"
+    configured_dir="$(awk '/^CANVAS_DATA_DIR=/{print substr($0, index($0, "=") + 1); exit}' "${ENV_FILE}")"
   fi
 
   if [ -d "${data_dir}" ]; then
@@ -232,7 +232,7 @@ current_secret() {
     return
   fi
   if [ -f "${ENV_FILE}" ]; then
-    awk -F= '/^CANVAS_SECRET_KEY=/{print substr($0, index($0,$2)); exit}' "${ENV_FILE}"
+    awk '/^CANVAS_SECRET_KEY=/{print substr($0, index($0, "=") + 1); exit}' "${ENV_FILE}"
   fi
 }
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import pytest
 from fastapi import HTTPException
 
 from app.main import create_app
-from app.workflows.registry import WorkflowRegistry
+from app.worker.manager import _ENSURE_FILES_TIMEOUT_MIN, weight_sync_timeout_seconds
+from app.workflows.registry import WorkflowRegistry, variant_weights
 from tests.conftest import REPO_ROOT, make_png_bytes, make_test_settings
 
 PACK_IDS = ("anima", "z-image-turbo", "flux2", "qwen-image", "hires-fix", "img2img")
@@ -210,3 +213,44 @@ async def test_img2img_upload_isolation_and_submit_guards(tmp_path) -> None:
             },
         )
         assert stolen_job.status_code == 403
+
+        forged = await client.post(
+            "/api/uploads",
+            content=b"not-an-image-payload",
+            headers={"Content-Type": "image/png"},
+        )
+        assert forged.status_code in {400, 415}
+
+
+def test_qwen_hot_switch_timeout_and_stage_cleanup() -> None:
+    registry = WorkflowRegistry(REPO_ROOT / "workflows")
+    manifest = registry.get("qwen-image").manifest
+    variant = manifest.variants[manifest.default_variant]
+    total = sum(weight.size_bytes for weight in variant_weights(manifest, variant))
+    timeout = weight_sync_timeout_seconds(total, minimum=_ENSURE_FILES_TIMEOUT_MIN)
+    assert total >= 30_000_000_000
+    assert timeout >= 900.0
+
+    spec = importlib.util.spec_from_file_location(
+        "colab_canvas_vm_bootstrap", REPO_ROOT / "scripts" / "vm_bootstrap.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ensure_code = module.render_ensure_files_code(
+        [
+            {
+                "source_type": "hf_repo",
+                "repo_id": "Comfy-Org/Qwen-Image_ComfyUI",
+                "repo_path": "split_files/vae/qwen_image_vae.safetensors",
+                "target_path": "vae/qwen_image_vae.safetensors",
+                "sha256": "a" * 64,
+            }
+        ]
+    )
+    boot_code = module.render_bootstrap_code(
+        {"comfyui_commit": manifest.comfyui_commit, "weights": []},
+        "print('watchdog')\n",
+    )
+    assert "shutil.rmtree(STAGE_DIR, ignore_errors=True)" in ensure_code
+    assert "shutil.rmtree(STAGE_DIR, ignore_errors=True)" in boot_code

@@ -132,6 +132,7 @@ for w in cfg.get("weights", []):
                 os.unlink(dest)
                 raise RuntimeError(f"SHA256 mismatch for {{rel}}: {{actual}} != {{expected_sha}}")
     cached_files.append(rel)
+shutil.rmtree(STAGE_DIR, ignore_errors=True)
 timings["weights_seconds"] = round(time.monotonic() - t1, 2)
 
 # 3. Start Watchdog & ComfyUI headless if not already running
@@ -210,6 +211,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import urllib.request
 
 files = json.loads(base64.b64decode("{files_b64}").decode("utf-8"))
@@ -282,5 +284,6 @@ for item in files:
             raise RuntimeError(f"SHA256 mismatch for {{rel}}: {{actual}} != {{expected_sha}}")
     ensured.append(rel)
 
+shutil.rmtree(STAGE_DIR, ignore_errors=True)
 print("ENSURE_FILES_RESULT_JSON:" + json.dumps({{"ensured": ensured}}))
 """

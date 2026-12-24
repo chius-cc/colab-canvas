@@ -86,7 +86,7 @@
 
 已定顺序如下。双语 README 与版本对齐属于文档步骤，不占用下列功能顺序。
 
-1. **一键部署脚本**（尚未做）。必须保持 loopback 绑定，不得覆盖已有 `/data` 数据库。
+1. **一键部署脚本**（已落地：`scripts/deploy.sh`）。保持 loopback 绑定 `127.0.0.1:8000`，不得覆盖已有 `/data` 数据库。
 2. **更多工作流包**：Z-Image-Turbo、FLUX.2、Qwen-Image、Hires Fix、img2img。当前只有 `workflows/anima/`。新包必须锁权重与 ComfyUI commit，默认 GPU 仍不得回退 T4。
 3. **LoRA 预缓存与预览图**。当前 `loras` 表无预览字段；API 仅登记 / 列出 / 删除；执行时按需下载。
 4. **按人 CU 估算报表**。当前只有账号余额轮询与每日出图配额。报表读取须遵守读隔离。

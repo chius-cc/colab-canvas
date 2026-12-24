@@ -47,20 +47,32 @@ git clone https://github.com/chius-cc/colab-canvas.git
 cd colab-canvas
 ```
 
-先查看 [`.env.example`](./.env.example) 中的默认值。启动 Compose 前，把 `CANVAS_SECRET_KEY` 设为至少 32 个字符的随机值：
+先查看 [`.env.example`](./.env.example) 中的默认值。然后运行一键本地部署脚本。脚本使用仓库里已有的 [`Dockerfile`](./Dockerfile) 与 [`docker-compose.yml`](./docker-compose.yml)：
 
 ```bash
-export CANVAS_SECRET_KEY="$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
-docker compose up -d --build
+./scripts/deploy.sh
 ```
 
-Compose 只把应用发布到 **loopback**。
+只预览检查、不写文件、不启动容器：
+
+```bash
+./scripts/deploy.sh --dry-run
+```
+
+脚本会在需要时从 `.env.example` 创建 `.env`；若 `CANVAS_SECRET_KEY` 缺失或仍是示例占位值，则生成新密钥。应用只发布到 **loopback**。
 
 打开 `http://127.0.0.1:8000`。健康检查：`GET /api/health` 返回当前应用版本。
 
 宿主机映射为 `127.0.0.1:8000:8000`。不要把该绑定改到公网接口。如需远程访问，请在 loopback 前放置你自己控制的 Cloudflare Tunnel / Access 或其他反向代理。
 
-**禁止覆盖已有数据库。** 保留 `/data` 卷（或本地 `CANVAS_DATA_DIR`）。升级时不要替换 `canvas.db`，也不要用空数据卷覆盖正在运行的部署。
+**禁止覆盖已有数据库。** 若 `canvas.db`、数据目录或 Compose 数据卷已经存在，部署脚本会保留它们并给出说明。保留 `/data` 卷（或本地 `CANVAS_DATA_DIR`）。升级时不要替换 `canvas.db`，也不要用空数据卷覆盖正在运行的部署。
+
+也可以在导出密钥后直接启动 Compose：
+
+```bash
+export CANVAS_SECRET_KEY="$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
+docker compose up -d --build
+```
 
 ## 配置
 

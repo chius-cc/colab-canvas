@@ -47,20 +47,32 @@ git clone https://github.com/chius-cc/colab-canvas.git
 cd colab-canvas
 ```
 
-Review defaults in [`.env.example`](./.env.example). Set `CANVAS_SECRET_KEY` to a random value of at least 32 characters before starting Compose:
+Review defaults in [`.env.example`](./.env.example). Then run the one-click local deploy script. It uses the existing [`Dockerfile`](./Dockerfile) and [`docker-compose.yml`](./docker-compose.yml):
 
 ```bash
-export CANVAS_SECRET_KEY="$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
-docker compose up -d --build
+./scripts/deploy.sh
 ```
 
-Compose publishes the app on **loopback only**.
+Preview the same checks without writing files or starting containers:
+
+```bash
+./scripts/deploy.sh --dry-run
+```
+
+The script creates `.env` from `.env.example` when needed and generates `CANVAS_SECRET_KEY` if it is missing or still the example placeholder. It publishes the app on **loopback only**.
 
 Open `http://127.0.0.1:8000`. Health: `GET /api/health` returns the application version.
 
 The published host mapping is `127.0.0.1:8000:8000`. Do not change that bind to a public interface. Put Cloudflare Tunnel / Access, or another reverse proxy you control, in front of loopback if you need remote access.
 
-**Never overwrite an existing database.** Keep the `/data` volume (or local `CANVAS_DATA_DIR`). Do not replace `canvas.db` during upgrades, and do not start a fresh volume over a live deployment.
+**Never overwrite an existing database.** If `canvas.db`, the data directory, or the Compose data volume already exists, the deploy script keeps it and says so. Keep the `/data` volume (or local `CANVAS_DATA_DIR`). Do not replace `canvas.db` during upgrades, and do not start a fresh volume over a live deployment.
+
+You can still start Compose directly after exporting a secret:
+
+```bash
+export CANVAS_SECRET_KEY="$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")"
+docker compose up -d --build
+```
 
 ## Configuration
 

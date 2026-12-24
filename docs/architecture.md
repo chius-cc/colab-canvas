@@ -141,7 +141,7 @@ workflows/<id>/
   具体文件名、ComfyUI commit 与 SHA256 已写入 `workflows/anima/manifest.yaml`，升级需显式改 manifest。
 - **按需拉取**：Worker 记录已缓存的文件；切换变体时只补下缺失文件。切换到不同 ComfyUI commit 的包时，会拆掉当前 Worker 并按该包锁定的 commit 重新 bootstrap。
 - **提示词说明**：Anima 使用 Qwen3-0.6B 文本编码器，`(tag:1.3)` / `((tag))` 这类 CLIP 权重语法**不生效**，前端在输入框给出提示，建议 Danbooru 标签 + 自然语言混写。
-- **LoRA**：只有**管理员**可登记 LoRA（来源限 Hugging Face / Civitai，Civitai 令牌走环境变量），普通用户只能从已登记列表中选择；文件名清洗、单文件大小上限；执行前按需下载到 `/content/ComfyUI/models/loras/`，在提交前 patch 进 `workflow_api.json`（支持强度与多 LoRA 串联）。当前没有预览图字段，也没有预缓存管理页。
+- **LoRA**：只有**管理员**可登记 LoRA（来源限 Hugging Face / Civitai，Civitai 令牌走环境变量），普通用户只能从已登记列表中选择；文件名清洗、单文件大小上限。管理员登记时可上传可选预览图，列表返回 `preview_url`。管理员可请求预缓存：若已有受管 Worker 在跑，就把权重提前下载到 `/content/ComfyUI/models/loras/`；若当前没有 Worker，只把状态记为 pending，等下一台受管 Worker 就绪后再下载，**不会为预缓存新开 Colab 会话**。任务执行仍按需下载，作为缓存未命中时的回退。提交前把 LoRA patch 进 `workflow_api.json`（支持强度与多 LoRA 串联）。LoRA 目录对已登录用户共享；预览读取要求登录。成员读隔离仍只约束任务、提示词、图库与源图，不把 LoRA 目录当成某个成员的私有数据。
 - **Phase 2 工作流包**（默认 GPU 均为 L4，禁止回退 T4）：
   | 包 | 默认变体 | 权重来源 | 锁定 |
   | :--- | :--- | :--- | :--- |
@@ -185,10 +185,10 @@ workflows/<id>/
 - **双语**：界面提供中文 / 英文切换。
 - **导航**：绘图 / AI 对话 / 图库 / 管理或个人中心。
 - **主要视图**：
-  1. **Studio**：变体切换、正负提示词、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA、已授权 GPU 档位；草稿持久化；失败任务可重试。
+  1. **Studio**：变体切换、正负提示词、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA（有预览时显示预览图）、已授权 GPU 档位；草稿持久化；失败任务可重试。
   2. **AI 对话**：OpenAI 兼容助手（`/api/assistant`），管理员配置上游。
   3. **Gallery**：WebP 瀑布流，关键词搜索，按变体 / 收藏筛选；管理员可在全部作品与自己的作品之间切换，成员默认且仅能看到自己的作品。Lightbox 支持方向键；完整参数、原图下载、上传状态，以及 Remix。
-  4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记、邀请码、配额与 GPU 授权。
+  4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记 / 预览 / 预缓存、邀请码、配额与 GPU 授权。
   5. **个人中心**（成员）：账号信息、配额与已授权 GPU。
 - **GPU UI**：可选档为 `L4` / `A100` / `G4`。`frontend/src/` 不得出现 `T4`。
 
@@ -212,10 +212,10 @@ workflows/<id>/
 | `workers` | `id`, `account_id`, `endpoint`, `session_name`, `origin`（`managed`/`external`）, `gpu_type`, `status`（`assigning`/`bootstrapping`/`ready`/`stopping`/`stopped`/`error`）, `comfy_port`, `watchdog_port`, `cached_files`, `started_at`, `last_heartbeat_at`, `last_activity_at`, `stopped_at` |
 | `jobs` | `id`, `user_id`, `worker_id`, `workflow_id`, `variant`, `params_json`, `status`（`queued`/`booting`/`running`/`completed`/`failed`/`cancelled`）, `comfy_prompt_id`, `progress`, `error_msg`, `created_at`, `finished_at` |
 | `images` | `id`, `job_id`, `user_id`, `workflow_id`, `variant`, `thumb_path`, `outbox_path`, `upload_state`（`pending`/`uploaded`/`failed`）, `storage_backend`, `storage_key`, `width`, `height`, `seed`, `meta_json`, `is_favorite`, `created_at` |
-| `loras` | `id`, `name`, `source_type`, `source_url`, `filename`, `sha256`, `size_bytes`, `default_weight`, `trigger_words`, `created_by`, `created_at` |
+| `loras` | `id`, `name`, `source_type`, `source_url`, `filename`, `sha256`, `size_bytes`, `default_weight`, `trigger_words`, `created_by`, `created_at`, `preview_path`, `preview_content_type`, `precache`, `cache_status`, `cached_at`, `cache_error` |
 | `app_settings` | `key`, `value_json`, `updated_at` |
 
-`loras` 表当前没有预览图字段。
+预览图文件落在数据目录的 `lora_previews/`，API 不回传磁盘路径。
 
 ### 4.2 端到端生成时序
 
@@ -263,7 +263,7 @@ sequenceDiagram
 | Health | `GET /api/health` | 返回 `status` 与当前应用版本 |
 | Auth | `GET /api/auth/status`、`/me`；`POST /api/auth/setup`、`/login`、`/register`、`/logout`、`/change-password` | 登录态、鉴权模式、剩余配额；邀请码注册 |
 | Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
-| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；LoRA 列表与登记；img2img 源图。上传读取遵守成员读隔离。当前无自定义工作流导入 API |
+| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`GET /api/loras/{id}/preview`；`POST/DELETE /api/loras`、`POST /api/loras/{id}/preview`、`POST /api/loras/{id}/precache`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；LoRA 列表、预览与预缓存；img2img 源图。上传读取遵守成员读隔离。当前无自定义工作流导入 API |
 | Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。成员只能列出和读取自己的任务与提示词；管理员可读全站任务。取消仍限本人或管理员 |
 | Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。成员只能列出和读取自己的缩略图与原图；管理员可读全部。收藏/删除仍限本人或管理员 |
 | Pool & Admin | `GET/POST/PATCH/DELETE /api/pool/accounts`；`POST /api/pool/accounts/refresh`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`GET/POST/DELETE /api/admin/invites`；`GET/PATCH /api/admin/users` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码、配额与 GPU 授权 |

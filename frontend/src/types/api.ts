@@ -164,6 +164,8 @@ export interface WorkflowManifest {
   bounds: ParamBounds;
 }
 
+export type LoraCacheStatus = "none" | "pending" | "cached" | "error";
+
 export interface LoraRecord {
   id: string;
   name: string;
@@ -176,6 +178,12 @@ export interface LoraRecord {
   trigger_words: string;
   created_by: string;
   created_at: string;
+  has_preview: boolean;
+  preview_url: string | null;
+  precache: boolean;
+  cache_status: LoraCacheStatus;
+  cached_at: string | null;
+  cache_error: string | null;
 }
 
 export interface CreateLoraRequest {

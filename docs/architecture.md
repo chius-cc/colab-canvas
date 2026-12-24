@@ -2,18 +2,18 @@
 
 > **项目定位**：Bring Your Own Paid Colab Accounts — Self-Hosted AI Art Studio & Colab GPU Pool
 > **代码仓库**：`github.com/chius-cc/colab-canvas`
-> **文档状态**：MVP v0.1 架构 · rev.2（已按 `google-colab-cli` 0.8.0 源码审计修订，待 Phase 0 实测回填）
+> **文档状态**：v0.2.4 架构（对齐当前代码；Drive / P0-4 仍延期；成员读隔离为下一步行为变化）
 
 ---
 
 ## 1. 项目定位与核心原则
 
-`colab-canvas` 是一个自托管的 AI 绘图工作台：常驻 WebUI 运行在一台小 VPS 上，GPU 算力按需从使用者**自己的付费 Google Colab 账号**里临时借用，成图归档到一个统一的主存储（Google Drive 或本地磁盘）。
+`colab-canvas` 是一个自托管的 AI 绘图工作台：常驻 WebUI 运行在一台小 VPS 上，GPU 算力按需从使用者**自己的付费 Google Colab 账号**里临时借用。当前主存储是**本地磁盘**；Google Drive 适配器代码仍在仓库中，但 P0-4 继续延期。
 
 ### 核心原则
 
 1. **控制面常驻、算力面按需**：控制面（FastAPI + SQLite + React SPA）单容器常驻（预期 ~150–250 MB 内存）；没有任务时 **0 台活跃 Colab VM = 0 CU/h**。浏览画廊、改参数、看队列都不会触发开机。
-2. **算力账号与存储账号解耦**：Colab 账号只提供临时 GPU；原图统一写入**唯一主存储**，控制面本地只保留 WebP 缩略图、SQLite 元数据和待上传的 outbox。
+2. **算力账号与存储账号解耦**：Colab 账号只提供临时 GPU；原图写入主存储。当前默认主存储为本地盘：控制面保留 WebP 缩略图、SQLite 元数据、原图与待处理 outbox。
 3. **全链路异步**：`POST /api/jobs` 立即返回 `job_id`，进度通过 SSE 推送，规避 Cloudflare 100 秒超时（524）。
 4. **失败默认安全（Fail-safe Billing）**：任何一环（控制面崩溃、VPS 重启、网络中断）失效，都必须有**另一层**保证 GPU 被释放；且绝不误停使用者手动开的 Colab 会话。
 
@@ -38,8 +38,8 @@ flowchart LR
     ColabAPI -.->|"Provision / Release"| VM
     VM -.->|"In-VM runtime.unassign (fail-safe)"| ColabAPI
 
-    App -->|"Thumbnails + Metadata + Outbox"| LocalDisk["VPS Local Disk /data"]
-    App -->|"Async upload originals (Drive API v3, drive.file)"| Storage["Primary Storage (Google Drive / Local)"]
+    App -->|"Thumbnails + originals + metadata + outbox"| LocalDisk["Primary Storage: VPS Local Disk /data"]
+    App -.->|"Drive adapter present, P0-4 deferred"| Drive["Google Drive (not the current product path)"]
 ```
 
 ---
@@ -58,7 +58,7 @@ flowchart LR
 
   creds = Credentials.from_authorized_user_info(decrypted_adc_json)  # 每账号一份
   client = Client(Prod(), AuthorizedSession(creds))
-  client.assign(...)                     # 开机（L4 等）
+  client.assign(...)                     # 开机（L4 / 已授权的 A100 或 G4）
   client.list_assignments()              # 对账
   client.unassign(endpoint)              # 停机
   client.get_consumption_user_info()     # 余额 / 消耗速率 / 活跃分配数
@@ -67,7 +67,7 @@ flowchart LR
 - **只有 SSH 代理需要子进程**，并强制每账号独立 HOME：
   ```bash
   HOME=/data/accounts/<id>/home \
-  GOOGLE_APPLICATION_CREDENTIALS=/data/accounts/<id>/home/adc.json \
+    GOOGLE_APPLICATION_CREDENTIALS=/data/accounts/<id>/home/adc.json \
     python -m colab_cli.cli --auth adc --config /data/accounts/<id>/home/sessions.json \
     ssh --proxy-mode -s <session> --identity /data/ssh/id_ed25519
   ```
@@ -83,15 +83,16 @@ flowchart LR
   | 后端返回 | 含义 | 处理 |
   | :--- | :--- | :--- |
   | `412`（`TooManyAssignmentsError`） | 活跃会话过多 / 临时容量不足 | 换下一个账号重试；全部失败则任务保持排队并在 SSE 提示“GPU 暂不可用” |
-  | `400` | 该账号无此卡权限 | 账号标记 `unsupported_gpus += [L4]`，换下一个账号 |
-  | `502/503/504` / 读超时 | 后端抖动 | 库内支持重试，建议设 `COLAB_CLI_ASSIGN_RETRIES=5`（实测偶发 503，默认 3 偏低） |
-  - **禁止回退到 T4**（不支持原生 BF16，Anima 会极慢）；可选回退顺序 `L4 → A100`，由管理员开关控制。
+  | `400` | 该账号无此卡权限 | 账号标记 `unsupported_gpus`，换下一个账号 |
+  | `502/503/504` / 读超时 | 后端抖动 | 使用 `COLAB_ASSIGN_RETRIES`；**已决定默认保持 `4`**。路线图 P0-5 实测记录曾建议 `>=5`，不改代码默认值。 |
+  - **禁止回退到 T4**（不支持原生 BF16，Anima 会极慢）；UI 与 API 均不提供 T4。
+  - **GPU 档位（v0.2.4）**：允许集合为 `L4` / `A100` / `G4`。成员默认仅 `L4`。管理员默认可使用三档，并可按用户授权。`G4` 是可授权档位，**没有**自动回退。`A100` 仅在请求 `L4` 且管理员打开 `ALLOW_A100_FALLBACK` 时可作为回退。
 
 ### 3.2 Worker Manager & Cost Guard（按需启停与三层防烧钱）
 
-- **单 Worker + 全局 FIFO**：MVP 全局最多 1 台活跃 GPU（默认 L4，约 `1.54 CU/h`），所有用户任务排队复用同一台暖机 VM。
+- **单 Worker + 全局 FIFO**：全局最多 1 台活跃 GPU（默认 L4，约 `1.54 CU/h`），所有用户任务排队复用同一台暖机 VM。
 - **冷启动流水线**：
-  1. `client.assign(GPU, L4)` → 记录 `workers(endpoint, account_id, origin=managed)`。
+  1. `client.assign(GPU)` → 记录 `workers(endpoint, account_id, origin=managed)`。
   2. **Bootstrap 走 `colab exec`（Jupyter kernel 通道，不占 SSH 连接）**：执行 `scripts/vm_bootstrap.py`：
      - `git clone` ComfyUI 并 checkout **锁定的 commit**；`pip install -r requirements.txt` 时**排除 torch/torchvision/torchaudio**（复用 Colab 预装 CUDA torch，避免重装数 GB）；
      - 用 `huggingface_hub`（开启 `HF_XET_HIGH_PERFORMANCE=1`；`HF_HUB_ENABLE_HF_TRANSFER` 已弃用）**只下载本次请求所需的变体**（见 3.3）到 `/content/ComfyUI/models/`；
@@ -118,7 +119,7 @@ flowchart LR
      - 表中有、后端无 → 标记 `stopped`；
      - 表中 `managed` 且超时无心跳 → `unassign`；
      - **后端有、表中无 → 标记为 `external`，只在界面展示，绝不自动停机**（避免误杀使用者手动开的 notebook）。
-  - 外加界面上的 **Emergency Stop**（只对 `managed` Worker 生效）以及实时余额 / 运行时长 / 消耗速率。
+  - 外加界面上的 **Emergency Stop**（只对 `managed` Worker 生效）以及实时余额 / 运行时长 / 消耗速率。`origin=external` 的会话只读且不可停止。
 
 ### 3.3 Workflow Registry（插件化 ComfyUI 工作流）
 
@@ -136,27 +137,25 @@ workflows/
   | `aesthetic`（默认精修） | `diffusion_models/anima-aesthetic-v1.1.safetensors` | 约 30 步 | 日常高质量出图 |
   | `base`（管理员可见） | `diffusion_models/anima-base-v1.0.safetensors` | 约 30–35 步 | 未精调底模，多用于 LoRA 训练 / 对照 |
   | 公共 | `text_encoders/qwen_3_06b_base.safetensors`、`vae/qwen_image_vae.safetensors` | — | 所有变体共用 |
-  具体文件名与版本在 Phase 0 落定后写死进 `manifest.yaml`（含 SHA256），升级需显式改 manifest。
+  具体文件名、ComfyUI commit 与 SHA256 已写入 `workflows/anima/manifest.yaml`，升级需显式改 manifest。
 - **按需拉取**：Worker 记录已缓存的文件；切换变体时只补下缺失文件。
 - **提示词说明**：Anima 使用 Qwen3-0.6B 文本编码器，`(tag:1.3)` / `((tag))` 这类 CLIP 权重语法**不生效**，前端在输入框给出提示，建议 Danbooru 标签 + 自然语言混写。
-- **LoRA**：只有**管理员**可登记 LoRA（来源限 Hugging Face / Civitai，Civitai 令牌走环境变量），普通用户只能从已登记列表中选择；文件名清洗、单文件大小上限；执行前按需下载到 `/content/ComfyUI/models/loras/`，在提交前 patch 进 `workflow_api.json`（支持强度与多 LoRA 串联）。
-- **扩展**：新模型（Z-Image-Turbo、FLUX.2 [klein]、Qwen-Image、Hires Fix……）= 新增一个 `workflows/<id>/` 目录，前端按 Schema 自动渲染。
+- **LoRA**：只有**管理员**可登记 LoRA（来源限 Hugging Face / Civitai，Civitai 令牌走环境变量），普通用户只能从已登记列表中选择；文件名清洗、单文件大小上限；执行前按需下载到 `/content/ComfyUI/models/loras/`，在提交前 patch 进 `workflow_api.json`（支持强度与多 LoRA 串联）。当前没有预览图字段，也没有预缓存管理页。
+- **扩展**：新模型（Z-Image-Turbo、FLUX.2、Qwen-Image、Hires Fix、img2img）仍属 Phase 2，当前仓库只有 `workflows/anima/`。
 
-### 3.4 Storage Adapter（双层存储 + Outbox）
+### 3.4 Storage Adapter（本地主存储 + Outbox）
 
-- 接口：`put_original(key, stream)`、`get_stream(key, range=None)`、`delete(key)`；实现：`GoogleDriveStorage`、`LocalStorage`。
+- 接口：`put_original(key, stream)`、`get_stream(key, range=None)`、`delete(key)`；实现：`LocalStorage`、`GoogleDriveStorage`。
+- **当前产品路径**：`STORAGE_BACKEND` 默认 `local`。主存储是本地盘。P0-4 / Drive 长期授权继续延期；没有管理 API 或 UI 写入 Drive token 或 `root_folder_id`。
 - **不使用 `colab drivemount`**：它需要交互授权，且会把文件绑到各个临时算力账号。
 - **资产流转（Outbox 模式，不丢图）**：
   1. ComfyUI 出图 → 经隧道拉回 PNG，写入 `/data/outbox/<image_id>.png`（保留完整 PNG 元数据）；
   2. 生成 WebP 缩略图（约 30–80 KB）到 `/data/thumbs/`，写 SQLite（`upload_state=pending`），SSE 通知前端；
   3. 后台上传器把 outbox 推送到主存储，成功后回写 `storage_key` 并置 `upload_state=uploaded`，**确认后才删除 outbox 文件**；失败指数退避重试，超过阈值置 `failed` 并在管理面板告警；
   4. 查看/下载原图：若仍在 outbox 直接读本地，否则从主存储流式透传（支持 HTTP Range）。
-- **Google Drive 授权方案（解决 7 天过期）**：
-  - **首选**：自建 GCP OAuth 客户端（Desktop 类型），**只申请 `https://www.googleapis.com/auth/drive.file`**，并把 OAuth 同意屏幕发布为 **In production**。“Testing” 状态才有 7 天刷新令牌过期；`drive.file` 属于非敏感 scope，预期无需 Google 审核（**Phase 0 必须实测确认**）。
-  - `drive.file` 只能访问**本应用创建的文件**：根目录（如 `colab-canvas/`）必须由应用自己创建并记录 `root_folder_id`，不能写入用户手动建的文件夹。
-  - 未验证通过前：自动降级为 `LocalStorage` 并在面板提示。
+- **Google Drive（延期，非当前默认）**：适配器与 mock 测试仍在。若日后启用，方案仍是自建 GCP OAuth 客户端、只申请 `drive.file`、同意屏幕发布为 In production。未完成 P0-4 前保持本地盘。
 
-### 3.5 Auth & Quota（双模式鉴权与配额）
+### 3.5 Auth, Quota & Isolation（双模式鉴权、配额与隔离）
 
 | `AUTH_MODE` | 行为 | 适用场景 |
 | :--- | :--- | :--- |
@@ -164,24 +163,37 @@ workflows/
 | `local` | 内置多用户：首个管理员由环境变量/初始化向导创建；邀请码注册；Argon2 + HttpOnly 签名 Cookie | 通用开源自托管 |
 | `hybrid`（默认） | 有合法 CF Access JWT 则直接放行，否则走内置登录 | 自用 + 开源两不误 |
 
-- **网络边界**：容器只监听 `127.0.0.1` 或仅暴露给 compose 内网中的 `cloudflared`，**不发布到 `0.0.0.0`**，避免绕过 Cloudflare 伪造请求头。
-- **配额护栏**：单次批量上限 4；每人同时排队任务上限 2；每日出图配额；GPU 档位权限（普通用户默认只用 L4）。
+- **网络边界**：本地运行绑定 `127.0.0.1`。Compose 宿主机映射为 `127.0.0.1:8000:8000`。容器内进程可监听 `0.0.0.0` 以便 compose 网内转发，**宿主机不得把应用端口发布到公网**。
+- **配额护栏**：单次批量上限 4；每人同时排队任务上限 2；每日出图配额；GPU 档位权限（成员默认只用 L4）。
+- **当前隔离（v0.2.4）是写隔离**：取消任务、改收藏、删图要求本人或管理员。任意已登录用户仍可 `GET /api/jobs`、`GET /api/jobs/{id}`、`GET /api/images` 以及他人缩略图 / 原图。SSE 已按 `user_id` / `admin_only` 过滤；管理与账号池接口要求管理员。
+- **下一步行为变化是成员读隔离**：成员将只能看到自己的任务、提示词、图库缩略图和原图；管理员仍可见全部。写隔离规则保持。本文档对齐阶段不改这些 API。
 - **SSE 规范**：响应头 `Cache-Control: no-cache`、`X-Accel-Buffering: no`；每 15–30 秒发送 `: ping` 心跳注释，防止 Cloudflare 空闲断连；前端断线自动重连并带 `Last-Event-ID` 补发。
 
 ### 3.6 Frontend 架构与视觉规范
 
-- **技术栈**：React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/ui（Radix）+ Lucide；构建产物由 FastAPI 托管（`/assets` + SPA fallback）。
-- **视觉（现代极简工具风 × 轻日系柔色画室感）**：浅暖纸底 `#FAF9F6`、白卡片、1px 细线 `#E7E5E0`、深墨灰文字、低饱和点缀色（浅岩蓝 / 淡樱灰）；以作品为视觉中心，优先使用标准 shadcn/ui 组件，不堆砌自定义 CSS。
-- **三大视图**：
-  1. **Studio**：变体切换（Turbo / Aesthetic）、正负提示词（附 Anima 语法提示）、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA 选择；右侧显示冷启动阶段时间轴、排队位置与采样进度。
-  2. **Gallery**：WebP 瀑布流，按用户 / 变体 / 收藏筛选；Lightbox 展示完整参数、原图下载、上传状态，以及“同款再画（Remix）”。
-  3. **Pool & Admin**：账号余额卡片、`managed` / `external` 会话区分、Emergency Stop、队列监控、LoRA 登记、邀请码与配额管理。
+- **技术栈**：React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/ui（Radix）+ Lucide；构建产物由 FastAPI 托管（`/assets` + SPA fallback）。前端包版本与后端同为 `0.2.4`。
+- **视觉（现代极简工具风 × 轻日系柔色画室感）**：浅暖纸底、白卡片、1px 细线、深墨灰文字、低饱和点缀色；以作品为视觉中心。
+- **双语**：界面提供中文 / 英文切换。
+- **导航**：绘图 / AI 对话 / 图库 / 管理或个人中心。
+- **主要视图**：
+  1. **Studio**：变体切换、正负提示词、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA、已授权 GPU 档位；草稿持久化；失败任务可重试。
+  2. **AI 对话**：OpenAI 兼容助手（`/api/assistant`），管理员配置上游。
+  3. **Gallery**：WebP 瀑布流，关键词搜索，按用户 / 变体 / 收藏筛选；Lightbox 支持方向键；完整参数、原图下载、上传状态，以及 Remix。
+  4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记、邀请码、配额与 GPU 授权。
+  5. **个人中心**（成员）：账号信息、配额与已授权 GPU。
+- **GPU UI**：可选档为 `L4` / `A100` / `G4`。`frontend/src/` 不得出现 `T4`。
+
+### 3.7 Assistant（OpenAI 兼容助手）
+
+- 路由前缀 `/api/assistant`：登录用户可读状态并对话；管理员读写配置、探测模型。
+- API key 加密存储，不回传明文。
+- 助手可结合 Studio 上下文做对话、润色、变体与诊断，不直接绕过配额或 GPU 授权。
 
 ---
 
 ## 4. 数据模型与生成时序
 
-### 4.1 SQLite Schema 草案
+### 4.1 SQLite Schema
 
 | 表 | 关键字段 |
 | :--- | :--- |
@@ -192,7 +204,9 @@ workflows/
 | `jobs` | `id`, `user_id`, `worker_id`, `workflow_id`, `variant`, `params_json`, `status`（`queued`/`booting`/`running`/`completed`/`failed`/`cancelled`）, `comfy_prompt_id`, `progress`, `error_msg`, `created_at`, `finished_at` |
 | `images` | `id`, `job_id`, `user_id`, `workflow_id`, `variant`, `thumb_path`, `outbox_path`, `upload_state`（`pending`/`uploaded`/`failed`）, `storage_backend`, `storage_key`, `width`, `height`, `seed`, `meta_json`, `is_favorite`, `created_at` |
 | `loras` | `id`, `name`, `source_type`, `source_url`, `filename`, `sha256`, `size_bytes`, `default_weight`, `trigger_words`, `created_by`, `created_at` |
-| `app_settings` | `key`, `value_json`, `updated_at`（含 Drive `root_folder_id`、加密的 Drive token） |
+| `app_settings` | `key`, `value_json`, `updated_at` |
+
+`loras` 表当前没有预览图字段。
 
 ### 4.2 端到端生成时序
 
@@ -201,16 +215,16 @@ sequenceDiagram
     actor U as User
     participant API as FastAPI
     participant WM as WorkerManager
-    participant VM as Colab L4 VM
-    participant ST as Storage
+    participant VM as Colab GPU VM
+    participant ST as Local Storage
 
-    U->>API: POST /api/jobs (variant, prompt, loras, batch)
+    U->>API: POST /api/jobs (variant, prompt, loras, batch, gpu)
     API-->>U: 202 job_id, client listens on SSE /api/events
     API->>WM: enqueue (FIFO, per-user limit)
 
     alt no ready managed worker
         WM->>WM: pick account by priority and balance floor
-        WM->>VM: client.assign L4
+        WM->>VM: client.assign requested GPU
         WM->>VM: colab exec vm_bootstrap.py (ComfyUI + weights + watchdog)
         WM->>VM: open multiplexed SSH, forward 8188 and 8189
         WM-->>U: SSE booting, syncing_models, ready
@@ -224,24 +238,26 @@ sequenceDiagram
     VM-->>WM: ComfyUI WebSocket progress
     WM-->>U: SSE running (progress)
     WM->>VM: GET /history/prompt_id, fetch PNGs
-    WM->>ST: write outbox + thumbnail + SQLite
+    WM->>ST: write outbox + thumbnail + original + SQLite
     WM-->>U: SSE completed (image ids)
-    ST->>ST: async upload original, then delete outbox
+    ST->>ST: confirm primary write, then delete outbox
 
     Note over WM,VM: Layer 1 idle timer then unassign. Layer 2 watchdog runtime.unassign. Layer 3 reconcile never touches external sessions.
 ```
 
 ---
 
-## 5. API 与实时事件契约（草案）
+## 5. API 与实时事件契约
 
 | 分组 | 端点 | 说明 |
 | :--- | :--- | :--- |
-| Auth | `GET /api/auth/me`；`POST /api/auth/login`、`/register`、`/logout` | 登录态、鉴权模式、剩余配额；邀请码注册 |
-| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员） | 表单 Schema；LoRA 列表与登记 |
-| Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消排队任务 |
-| Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除 |
-| Pool & Admin | `GET/POST /api/pool/accounts`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`POST /api/admin/invites`；`PATCH /api/admin/users/{id}` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码与配额 |
+| Health | `GET /api/health` | 返回 `status` 与当前应用版本 |
+| Auth | `GET /api/auth/status`、`/me`；`POST /api/auth/setup`、`/login`、`/register`、`/logout`、`/change-password` | 登录态、鉴权模式、剩余配额；邀请码注册 |
+| Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
+| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员） | 表单 Schema；LoRA 列表与登记。当前无自定义工作流导入 API |
+| Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。v0.2.4 的 GET 仍是写隔离：登录用户默认可读全站任务 |
+| Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。v0.2.4 的读取仍对任意登录用户开放 |
+| Pool & Admin | `GET/POST/PATCH/DELETE /api/pool/accounts`；`POST /api/pool/accounts/refresh`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`GET/POST/DELETE /api/admin/invites`；`GET/PATCH /api/admin/users` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码、配额与 GPU 授权 |
 | Events | `GET /api/events` | SSE：任务状态、冷启动阶段、进度、余额、上传状态 |
 
 ---
@@ -253,29 +269,32 @@ colab-canvas/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py · config.py · db.py
-│   │   ├── colab/          # gateway.py（唯一 import colab_cli 的地方）、account_pool.py、reconcile.py
-│   │   ├── worker/         # manager.py、ssh_tunnel.py（ControlMaster）、bootstrap.py、heartbeat.py
-│   │   ├── comfy/          # HTTP/WS 客户端、workflow patch、LoRA 同步
+│   │   ├── colab/          # gateway.py（backend/app 内唯一出现 colab_cli 的地方）、account_pool.py、reconcile.py
+│   │   ├── worker/         # manager.py、ssh_tunnel.py（ControlMaster）
+│   │   ├── comfy/          # HTTP/WS 客户端
 │   │   ├── workflows/      # Registry 与 Schema 校验
 │   │   ├── storage/        # LocalStorage、GoogleDriveStorage、outbox uploader
+│   │   ├── assistant/      # OpenAI 兼容助手
 │   │   ├── auth/           # CF Access JWT、本地会话、邀请码、配额
 │   │   ├── security/       # Fernet 凭据加解密
 │   │   └── api/            # REST + SSE
 │   ├── tests/
-│   └── pyproject.toml      # 锁定 google-colab-cli==0.8.0
-├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui
+│   └── pyproject.toml      # 锁定 google-colab-cli==0.8.0，版本 0.2.4
+├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui，package.json 版本 0.2.4
 ├── workflows/anima/
 ├── scripts/
 │   ├── vm_bootstrap.py     # 经 colab exec 在 kernel 内执行
 │   └── vm_watchdog.py      # 心跳 + runtime.unassign 保底
 ├── spike/                  # Phase 0 验证脚本（不进生产镜像）
 ├── docs/
+├── README.md · README.zh.md · LICENSE
 ├── Dockerfile · docker-compose.yml · .env.example
+└── .github/workflows/      # ci.yml、release.yml
 ```
 
-- **镜像**：多阶段构建（Node 构建前端 → Python slim 运行，版本以 `google-colab-cli` 的 `Requires-Python` 为准），内含 `openssh-client`；输出 `linux/amd64` + `linux/arm64` 标准 OCI 镜像，不依赖 Docker Desktop 特性，兼容 Apple `container`、Linux Docker、云 VPS。
-- **持久化**：单卷 `/data`（`canvas.db`、`accounts/<id>/home/`、`ssh/`、`run/`、`thumbs/`、`outbox/`、`originals/`），备份只需打包 `/data`。
-- **编排**：`colab-canvas` + 可选 `cloudflared` sidecar；应用端口不对公网发布。
+- **镜像**：多阶段构建（Node 构建前端 → Python 3.12 slim 运行），内含 `openssh-client`；以非 root 用户运行；数据卷 `/data`。发布 `linux/amd64` + `linux/arm64`。
+- **持久化**：单卷 `/data`（`canvas.db`、`accounts/<id>/home/`、`ssh/`、`run/`、`thumbs/`、`outbox/`、`originals/`）。备份只需打包 `/data`。**禁止覆盖已有数据库。**
+- **编排**：`colab-canvas` + 可选 `cloudflared` sidecar；宿主机端口绑定 `127.0.0.1:8000`。当前没有独立的一键安装脚本。
 
 ---
 
@@ -283,17 +302,18 @@ colab-canvas/
 
 | 风险 | 对策 |
 | :--- | :--- |
-| 控制面挂掉后 VM 继续计费 | 三层 Cost Guard；Watchdog 必须调用 `runtime.unassign()`，Phase 0 第一优先验证 |
+| 控制面挂掉后 VM 继续计费 | 三层 Cost Guard；Watchdog 必须调用 `runtime.unassign()` |
 | 多账号状态串台 | 控制操作走库调用；SSH 子进程强制每账号独立 `HOME` |
 | SSH 连接数上限 / 429 | 每个 Worker 只保持一条 ControlMaster 连接；bootstrap 走 `colab exec` |
 | 误停使用者手动开的 Colab | 对账只处理 `managed`；`external` 只展示不处理 |
 | ADC 凭据泄露 = GCP 全权 | Fernet 加密存储、`0600`、API 不回传、仅管理员可导入 |
-| Drive 刷新令牌 7 天过期 | 自建 OAuth + 仅 `drive.file` + 发布为 In production；失败时降级到本地存储 |
-| 上传失败丢原图 | Outbox：确认上传成功后才删除本地文件 |
+| Drive 刷新令牌与授权未完成 | P0-4 继续延期；默认本地盘 + Outbox |
+| 上传失败丢原图 | Outbox：确认主存储写入成功后才删除本地文件 |
 | Cloudflare 524 / SSE 断连 | 异步任务 + SSE 心跳 + `Last-Event-ID` 补发 |
 | `colab_cli` 内部 API 变动 | 锁定 0.8.0；只通过 `gateway.py` 调用；升级前重跑 spike |
 | ComfyUI / Anima 上游变动 | 锁定 ComfyUI commit 与权重 SHA256；bootstrap 分阶段日志经 SSE 透传 |
 | 服务条款 / 账号风控 | 只做轮换不做并发；README 明示本人付费订阅；列为已知风险 |
+| 覆盖线上数据库 | 升级只复用已有 `/data`，不得替换现有 `canvas.db` |
 
 ---
 
@@ -301,11 +321,26 @@ colab-canvas/
 
 开发中任何时候都不得违反以下规则：
 
-1. 业务代码**只能通过 `backend/app/colab/gateway.py`** 访问 Colab；不得在别处 `import colab_cli` 或直接拼接 `colab` 命令。
+1. 业务代码**只能通过 `backend/app/colab/gateway.py`** 访问 Colab；不得在 `backend/app/` 别处引用 `colab_cli`。
 2. 每次启动 `colab` 子进程都必须带上该账号独立的 `HOME`、`GOOGLE_APPLICATION_CREDENTIALS` 与 `--config`。
-3. **只有 `origin=managed` 的 Worker 可以被 `unassign`**。
+3. **只有 `origin=managed` 的 Worker 可以被 `unassign`**。`external` 会话只读且不可停止。
 4. 每个 Worker 同一时刻最多一条 SSH 连接（ControlMaster）；能走 `colab exec` 的操作不走 SSH。
 5. 原图在主存储确认写入之前，不得删除 outbox 中的文件。
-6. 解密后的 ADC / Drive 令牌不得写入日志、SSE 或任何 API 响应。
+6. 解密后的 ADC / Drive / 助手令牌不得写入日志、SSE 或任何 API 响应。
 7. 所有超过 1 秒的操作都必须异步执行并通过 SSE 汇报，不得阻塞 HTTP 请求。
-8. 未经管理员显式开启，Worker 不得使用 L4 以外的 GPU；任何情况下都不得自动回退到 T4。
+8. 成员默认仅可使用 L4。管理员可授权 A100 或 G4。G4 不是自动回退。任何情况下都不得提供或自动回退到 T4。
+9. 发布端口保持 loopback 绑定；不得覆盖已有数据库。
+10. `COLAB_ASSIGN_RETRIES` 代码默认值保持 `4`。
+
+---
+
+## 9. 发布与验证约束
+
+仓库内已有门禁，后续改动应继续满足：
+
+- CI / release：Python 3.12 上执行 `ruff check app tests ../scripts` 与 `pytest`。
+- `backend/app/` 内 `colab_cli` 只允许出现在 `backend/app/colab/gateway.py`。
+- `frontend/src/` 禁止出现 `T4`；前端需通过 `tsc --noEmit` 与 `pnpm build`。
+- Release 构建并推送 `linux/amd64` 与 `linux/arm64` 镜像。
+- 宿主机绑定 `127.0.0.1:8000`。
+- 禁止覆盖已有数据库。

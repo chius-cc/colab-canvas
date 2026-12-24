@@ -244,3 +244,146 @@ async def test_lora_precache_pending_then_worker_download_and_job_fallback(tmp_p
         assert fallback_row["cache_status"] == "none"
         job2_detail = (await client.get(f"/api/jobs/{job2.json()['job']['id']}")).json()["job"]
         assert job2_detail["status"] == "completed"
+
+
+async def test_lora_precache_returns_immediately_and_skips_error_retries(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+        worker_idle_timeout_seconds=900,
+    )
+    gw = FakeWorkerGateway(ssh_dir=tmp_path / "data" / "ssh")
+    gw.mode_by_token = {"rtoken-ok": "ok"}
+    fake_comfy = FakeComfyClient(make_png_bytes(64, 64))
+
+    app = create_app(
+        settings,
+        colab_gateway=gw,
+        comfy_client_factory=lambda _url: fake_comfy,
+        tunnel_factory=lambda **kw: FakeTunnel(**kw),
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await _login(client, "admin@example.com", "adminpassword123")
+        created = await client.post(
+            "/api/loras",
+            json={
+                "name": "Idle Precache",
+                "source_type": "hf",
+                "source_url": "https://huggingface.co/circlestone-labs/Anima-Official-LoRAs/resolve/main/idle-precache.safetensors",
+                "filename": "idle-precache.safetensors",
+            },
+        )
+        lora_id = created.json()["lora"]["id"]
+        await client.post(
+            "/api/pool/accounts",
+            json={"label": "AccOk", "adc_json": _sample_adc("ok"), "priority": 10},
+        )
+        job_resp = await client.post(
+            "/api/jobs",
+            json={
+                "workflow_id": "anima",
+                "variant": "turbo",
+                "prompt": "1girl, idle worker",
+                "seed": 3,
+            },
+        )
+        assert job_resp.status_code == 202
+        assert await app.state.worker_manager.process_next_job_once() is True
+        await app.state.worker_manager.wait_for_precache()
+        kernel_before = len(gw.kernel_calls)
+
+        pending = await client.post(f"/api/loras/{lora_id}/precache")
+        assert pending.status_code == 200
+        assert pending.json()["lora"]["cache_status"] == "pending"
+        await app.state.worker_manager.wait_for_precache()
+        listed = (await client.get("/api/loras")).json()["loras"][0]
+        assert listed["cache_status"] == "cached"
+        assert len(gw.kernel_calls) == kernel_before + 1
+
+        await app.state.db.execute(
+            "UPDATE loras SET cache_status = 'error', cache_error = 'sha mismatch' WHERE id = ?",
+            (lora_id,),
+        )
+        kernel_after_error = len(gw.kernel_calls)
+        await app.state.worker_manager.heartbeat_and_idle_step()
+        await app.state.worker_manager.wait_for_precache()
+        errored = (await client.get("/api/loras")).json()["loras"][0]
+        assert errored["cache_status"] == "error"
+        assert len(gw.kernel_calls) == kernel_after_error
+
+        retry = await client.post(f"/api/loras/{lora_id}/precache")
+        assert retry.json()["lora"]["cache_status"] == "pending"
+        await app.state.worker_manager.wait_for_precache()
+        retried = (await client.get("/api/loras")).json()["loras"][0]
+        assert retried["cache_status"] == "cached"
+
+
+async def test_reconcile_resets_cached_loras_when_last_worker_stops(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+        worker_idle_timeout_seconds=900,
+    )
+    gw = FakeWorkerGateway(ssh_dir=tmp_path / "data" / "ssh")
+    gw.mode_by_token = {"rtoken-ok": "ok"}
+    fake_comfy = FakeComfyClient(make_png_bytes(64, 64))
+
+    app = create_app(
+        settings,
+        colab_gateway=gw,
+        comfy_client_factory=lambda _url: fake_comfy,
+        tunnel_factory=lambda **kw: FakeTunnel(**kw),
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await _login(client, "admin@example.com", "adminpassword123")
+        created = await client.post(
+            "/api/loras",
+            json={
+                "name": "Stale Cache",
+                "source_type": "hf",
+                "source_url": "https://huggingface.co/circlestone-labs/Anima-Official-LoRAs/resolve/main/stale-cache.safetensors",
+                "filename": "stale-cache.safetensors",
+            },
+        )
+        lora_id = created.json()["lora"]["id"]
+        await client.post(f"/api/loras/{lora_id}/precache")
+        await client.post(
+            "/api/pool/accounts",
+            json={"label": "AccOk", "adc_json": _sample_adc("ok"), "priority": 10},
+        )
+        job_resp = await client.post(
+            "/api/jobs",
+            json={
+                "workflow_id": "anima",
+                "variant": "turbo",
+                "prompt": "1girl, stale cache",
+                "lora_ids": [{"id": lora_id, "strength": 0.7}],
+                "seed": 9,
+            },
+        )
+        assert job_resp.status_code == 202
+        assert await app.state.worker_manager.process_next_job_once() is True
+        listed = (await client.get("/api/loras")).json()["loras"][0]
+        assert listed["cache_status"] == "cached"
+
+        await app.state.db.execute("UPDATE workers SET status = 'stopped'")
+        app.state.worker_manager._active = None
+        await app.state.worker_manager.reset_stale_precache_if_no_worker()
+        reset = (await client.get("/api/loras")).json()["loras"][0]
+        assert reset["cache_status"] == "pending"

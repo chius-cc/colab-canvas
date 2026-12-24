@@ -543,9 +543,18 @@ export function App() {
     }
   }, [user?.id]);
 
+  const resolveRecipeWorkflow = useCallback(() => {
+    const preferredId = studioContext?.workflow_id;
+    const preferred =
+      preferredId != null
+        ? workflows.find((item) => item.id === preferredId)
+        : undefined;
+    return preferred ?? workflows[0];
+  }, [studioContext?.workflow_id, workflows]);
+
   const buildDraftFromRecipe = useCallback(
     (recipe: CanvasRecipe): StudioDraft => ({
-      workflow_id: workflows[0]?.id ?? "anima",
+      workflow_id: resolveRecipeWorkflow()?.id ?? "anima",
       variant: recipe.variant,
       prompt: recipe.prompt,
       negative_prompt: recipe.negative_prompt,
@@ -558,7 +567,7 @@ export function App() {
         strength: l.strength ?? 0.8,
       })),
     }),
-    [workflows]
+    [resolveRecipeWorkflow]
   );
 
   const handleApplyRecipeFromChat = useCallback(
@@ -578,7 +587,7 @@ export function App() {
       recipe: CanvasRecipe
     ) => {
       if (!user) return;
-      const wf = workflows[0];
+      const wf = resolveRecipeWorkflow();
       const allowedGpus = sanitizeGpuTiers(user.allowed_gpus);
       const gpuType =
         studioContext?.gpu_type && allowedGpus.includes(studioContext.gpu_type)
@@ -614,7 +623,7 @@ export function App() {
 
       try {
         const res = await jobsApi.submit({
-          workflow_id: wf?.id ?? "anima",
+          workflow_id: wf?.id ?? resolveRecipeWorkflow()?.id ?? "anima",
           variant: validVar,
           prompt: recipe.prompt,
           negative_prompt: recipe.negative_prompt ?? null,
@@ -666,7 +675,7 @@ export function App() {
         );
       }
     },
-    [user, workflows, loras, refreshMe]
+    [user, workflows, loras, refreshMe, resolveRecipeWorkflow, studioContext]
   );
 
   const openAssistantSettings = useCallback(() => {

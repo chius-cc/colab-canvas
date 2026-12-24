@@ -13,6 +13,28 @@ from app.usage import occupancy_seconds
 from tests.conftest import make_test_settings
 
 
+async def _insert_worker(app, *, worker_id: str, gpu_type: str = "L4") -> None:
+    now = datetime.now(UTC).isoformat()
+    account_id = f"acc-{worker_id}"
+    await app.state.db.execute(
+        """
+        INSERT INTO colab_accounts (
+            id, label, email, cred_encrypted, home_dir, priority, enabled, created_at
+        ) VALUES (?, ?, ?, 'x', ?, 100, 1, ?)
+        """,
+        (account_id, account_id, f"{account_id}@example.com", f"/tmp/{account_id}", now),
+    )
+    await app.state.db.execute(
+        """
+        INSERT INTO workers (
+            id, account_id, endpoint, session_name, origin, gpu_type, status,
+            cached_files, started_at
+        ) VALUES (?, ?, ?, ?, 'managed', ?, 'stopped', '[]', ?)
+        """,
+        (worker_id, account_id, f"ep-{worker_id}", f"sess-{worker_id}", gpu_type, now),
+    )
+
+
 async def _insert_job(
     app,
     *,
@@ -91,6 +113,16 @@ def test_occupancy_excludes_queue_and_unstarted_cancels() -> None:
     )
     assert cancelled_queued == 0.0
 
+    failed_unassigned = occupancy_seconds(
+        status="failed",
+        started_at=started,
+        created_at=created,
+        finished_at=(datetime.fromisoformat(started) + timedelta(seconds=90)).isoformat(),
+        worker_id=None,
+        now=now,
+    )
+    assert failed_unassigned == 0.0
+
 
 async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
     settings = make_test_settings(
@@ -152,6 +184,9 @@ async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
         now_iso = datetime.now(UTC).isoformat()
         started_iso = hour_ago.isoformat()
 
+        await _insert_worker(app, worker_id="w-alice", gpu_type="L4")
+        await _insert_worker(app, worker_id="w-bob", gpu_type="A100")
+        await _insert_worker(app, worker_id="w-admin", gpu_type="L4")
         await _insert_job(
             app,
             user_id=member_a["id"],
@@ -160,6 +195,7 @@ async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
             started_at=started_iso,
             finished_at=now_iso,
             created_at=(hour_ago - timedelta(minutes=20)).isoformat(),
+            worker_id="w-alice",
         )
         await _insert_job(
             app,
@@ -168,6 +204,7 @@ async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
             gpu_type="A100",
             started_at=started_iso,
             finished_at=now_iso,
+            worker_id="w-bob",
         )
         await _insert_job(
             app,
@@ -182,6 +219,7 @@ async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
             gpu_type="L4",
             started_at=(datetime.now(UTC) - timedelta(minutes=30)).isoformat(),
             finished_at=now_iso,
+            worker_id="w-admin",
         )
 
         await client.post("/api/auth/logout")
@@ -253,3 +291,44 @@ async def test_cu_usage_report_isolation_and_estimate(tmp_path) -> None:
         )
         listed = (await client.get("/api/jobs")).json()["jobs"]
         assert {job["params"]["prompt"] for job in listed} == {"alice secret prompt"}
+
+
+async def test_failed_unassigned_job_is_not_billed_cu(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+    )
+    app = create_app(
+        settings,
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await client.post(
+            "/api/auth/login",
+            json={"identifier": "admin@example.com", "password": "adminpassword123"},
+        )
+        admin_id = (await client.get("/api/auth/me")).json()["user"]["id"]
+        started = datetime.now(UTC) - timedelta(seconds=90)
+        finished = started + timedelta(seconds=90)
+        await _insert_job(
+            app,
+            user_id=admin_id,
+            prompt="failed before gpu assign",
+            status="failed",
+            started_at=started.isoformat(),
+            finished_at=finished.isoformat(),
+            created_at=started.isoformat(),
+            worker_id=None,
+        )
+        usage = await client.get("/api/usage")
+        assert usage.status_code == 200
+        body = usage.json()
+        assert body["users"][0]["estimated_cu"] == 0
+        assert body["totals"]["estimated_cu"] == 0

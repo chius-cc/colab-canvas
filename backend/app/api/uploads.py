@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
+from PIL import Image, UnidentifiedImageError
 
 from app.auth.deps import get_current_user, get_db, get_settings
 from app.auth.service import UserRecord
@@ -18,10 +20,10 @@ from app.db import Database
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
 
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
-ALLOWED_CONTENT_TYPES = {
-    "image/png": ".png",
-    "image/jpeg": ".jpg",
-    "image/webp": ".webp",
+VERIFIED_IMAGE_FORMATS = {
+    "PNG": (".png", "image/png"),
+    "JPEG": (".jpg", "image/jpeg"),
+    "WEBP": (".webp", "image/webp"),
 }
 
 
@@ -46,6 +48,57 @@ def _require_upload_read_access(user: UserRecord, owner_id: str) -> None:
         )
 
 
+def _reject_oversized_content_length(request: Request) -> None:
+    raw_length = request.headers.get("content-length")
+    if raw_length is None:
+        return
+    try:
+        declared = int(raw_length)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid Content-Length",
+        ) from None
+    if declared > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Source image exceeds {MAX_UPLOAD_BYTES} bytes",
+        )
+
+
+async def _read_limited_body(request: Request) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Source image exceeds {MAX_UPLOAD_BYTES} bytes",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _verified_image_format(raw: bytes) -> tuple[str, str]:
+    try:
+        with Image.open(BytesIO(raw)) as img:
+            img.verify()
+            detected = (img.format or "").upper()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload a PNG, JPEG, or WebP image",
+        ) from exc
+    mapped = VERIFIED_IMAGE_FORMATS.get(detected)
+    if mapped is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Upload a PNG, JPEG, or WebP image",
+        )
+    return mapped
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_upload(
     request: Request,
@@ -53,25 +106,15 @@ async def create_upload(
     db: Database = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
-    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
-    suffix = ALLOWED_CONTENT_TYPES.get(content_type)
-    if suffix is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Upload a PNG, JPEG, or WebP image",
-        )
-
-    data = await request.body()
+    _reject_oversized_content_length(request)
+    data = await _read_limited_body(request)
     if not data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Source image body is empty",
         )
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Source image exceeds {MAX_UPLOAD_BYTES} bytes",
-        )
+
+    suffix, content_type = _verified_image_format(data)
 
     upload_id = str(uuid.uuid4())
     dest = settings.uploads_dir / f"{upload_id}{suffix}"

@@ -201,6 +201,12 @@ export function GalleryView({
       })),
       gpu_type: img.meta.gpu_type ?? "L4",
       sourceLabel: img.id.slice(0, 8),
+      denoise: img.meta.denoise ?? defaults?.denoise ?? null,
+      source_image_id: img.meta.source_image_id ?? img.id,
+      source_upload_id: img.meta.source_upload_id ?? null,
+      hires_scale: img.meta.hires_scale ?? defaults?.hires_scale ?? null,
+      hires_denoise: img.meta.hires_denoise ?? defaults?.hires_denoise ?? null,
+      hires_steps: img.meta.hires_steps ?? defaults?.hires_steps ?? null,
     };
     setSelectedImage(null);
     onRemixInStudio(draft);

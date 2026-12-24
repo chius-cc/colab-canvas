@@ -122,6 +122,7 @@ async def refresh_accounts(
         active_managed_endpoints=worker_manager.active_managed_endpoints,
         cleanup_unowned_managed=False,
     )
+    await worker_manager.reset_stale_precache_if_no_worker()
     return {"accounts": accounts, "reconcile": reconcile_summary}
 
 

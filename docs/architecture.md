@@ -188,8 +188,8 @@ workflows/<id>/
   1. **Studio**：变体切换、正负提示词、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA（有预览时显示预览图）、已授权 GPU 档位；草稿持久化；失败任务可重试。
   2. **AI 对话**：OpenAI 兼容助手（`/api/assistant`），管理员配置上游。
   3. **Gallery**：WebP 瀑布流，关键词搜索，按变体 / 收藏筛选；管理员可在全部作品与自己的作品之间切换，成员默认且仅能看到自己的作品。Lightbox 支持方向键；完整参数、原图下载、上传状态，以及 Remix。
-  4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记 / 预览 / 预缓存、邀请码、配额与 GPU 授权。
-  5. **个人中心**（成员）：账号信息、配额与已授权 GPU。
+  4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记 / 预览 / 预缓存、邀请码、配额与 GPU 授权，以及按人 CU 估算报表。
+  5. **个人中心**（成员）：账号信息、配额、已授权 GPU，以及本人 CU 估算。
 - **GPU UI**：可选档为 `L4` / `A100` / `G4`。`frontend/src/` 不得出现 `T4`。
 
 ### 3.7 Assistant（OpenAI 兼容助手）
@@ -210,7 +210,7 @@ workflows/<id>/
 | `invite_codes` | `code`, `created_by`, `max_uses`, `used_count`, `expires_at`, `disabled` |
 | `colab_accounts` | `id`, `label`, `email`, `cred_encrypted`, `home_dir`, `priority`, `min_balance_cu`, `unsupported_gpus`, `last_balance_cu`, `last_rate_hr`, `last_assignments`, `enabled`, `last_checked_at` |
 | `workers` | `id`, `account_id`, `endpoint`, `session_name`, `origin`（`managed`/`external`）, `gpu_type`, `status`（`assigning`/`bootstrapping`/`ready`/`stopping`/`stopped`/`error`）, `comfy_port`, `watchdog_port`, `cached_files`, `started_at`, `last_heartbeat_at`, `last_activity_at`, `stopped_at` |
-| `jobs` | `id`, `user_id`, `worker_id`, `workflow_id`, `variant`, `params_json`, `status`（`queued`/`booting`/`running`/`completed`/`failed`/`cancelled`）, `comfy_prompt_id`, `progress`, `error_msg`, `created_at`, `finished_at` |
+| `jobs` | `id`, `user_id`, `worker_id`, `workflow_id`, `variant`, `params_json`, `status`（`queued`/`booting`/`running`/`completed`/`failed`/`cancelled`）, `comfy_prompt_id`, `progress`, `error_msg`, `created_at`, `started_at`, `finished_at` |
 | `images` | `id`, `job_id`, `user_id`, `workflow_id`, `variant`, `thumb_path`, `outbox_path`, `upload_state`（`pending`/`uploaded`/`failed`）, `storage_backend`, `storage_key`, `width`, `height`, `seed`, `meta_json`, `is_favorite`, `created_at` |
 | `loras` | `id`, `name`, `source_type`, `source_url`, `filename`, `sha256`, `size_bytes`, `default_weight`, `trigger_words`, `created_by`, `created_at`, `preview_path`, `preview_content_type`, `precache`, `cache_status`, `cached_at`, `cache_error` |
 | `app_settings` | `key`, `value_json`, `updated_at` |
@@ -265,6 +265,7 @@ sequenceDiagram
 | Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
 | Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`GET /api/loras/{id}/preview`；`POST/DELETE /api/loras`、`POST /api/loras/{id}/preview`、`POST /api/loras/{id}/precache`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；LoRA 列表、预览与预缓存；img2img 源图。上传读取遵守成员读隔离。当前无自定义工作流导入 API |
 | Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。成员只能列出和读取自己的任务与提示词；管理员可读全站任务。取消仍限本人或管理员 |
+| Usage | `GET /api/usage`；`GET /api/usage/users/{user_id}` | 按人 CU 估算。成员只能读自己的用量；管理员可读全部。报表不含提示词 |
 | Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。成员只能列出和读取自己的缩略图与原图；管理员可读全部。收藏/删除仍限本人或管理员 |
 | Pool & Admin | `GET/POST/PATCH/DELETE /api/pool/accounts`；`POST /api/pool/accounts/refresh`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`GET/POST/DELETE /api/admin/invites`；`GET/PATCH /api/admin/users` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码、配额与 GPU 授权 |
 | Events | `GET /api/events` | SSE：任务状态、冷启动阶段、进度、余额、上传状态 |

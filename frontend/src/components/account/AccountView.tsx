@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, KeyRound, Shield } from "lucide-react";
 import { useI18n } from "@/i18n";
 import { ApiError, authApi } from "@/lib/api";
 import { sanitizeGpuTiers, type AuthUser } from "@/types/api";
+import { UsageReportView } from "@/components/usage/UsageReportView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -64,6 +65,9 @@ export function AccountView({ user, embedded = false }: AccountViewProps) {
 
   return (
     <div className={embedded ? "grid grid-cols-1 gap-5 lg:grid-cols-2" : "mx-auto max-w-3xl space-y-5"}>
+      <div className={embedded ? "lg:col-span-2" : undefined}>
+        <UsageReportView user={user} />
+      </div>
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">

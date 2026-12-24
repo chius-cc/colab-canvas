@@ -28,6 +28,7 @@ import type {
   UpdateAssistantConfigRequest,
   WorkerRecord,
   SourceUpload,
+  UsageReport,
   WorkflowManifest,
 } from "@/types/api";
 
@@ -299,6 +300,12 @@ export const poolApi = {
       `/api/pool/workers/${encodeURIComponent(workerId)}/stop`,
       { method: "POST" }
     ),
+};
+
+export const usageApi = {
+  report: () => apiFetch<UsageReport>("/api/usage"),
+  user: (userId: string) =>
+    apiFetch<UsageReport>(`/api/usage/users/${encodeURIComponent(userId)}`),
 };
 
 export const adminApi = {

@@ -421,8 +421,12 @@ class WorkerManager:
             ),
         )
         await self.db.execute(
-            "UPDATE jobs SET worker_id = ?, status = 'booting' WHERE id = ?",
-            (worker_id, job_id),
+            """
+            UPDATE jobs
+            SET worker_id = ?, status = 'booting', started_at = COALESCE(started_at, ?)
+            WHERE id = ?
+            """,
+            (worker_id, datetime.now(UTC).isoformat(), job_id),
         )
         await self.events.publish(
             "worker.updated",
@@ -787,9 +791,14 @@ class WorkerManager:
 
         self._active_job_id = job_id
         try:
+            started_iso = datetime.now(UTC).isoformat()
             cur = await self.db.execute(
-                "UPDATE jobs SET status = 'booting' WHERE id = ? AND status = 'queued'",
-                (job_id,),
+                """
+                UPDATE jobs
+                SET status = 'booting', started_at = COALESCE(started_at, ?)
+                WHERE id = ? AND status = 'queued'
+                """,
+                (started_iso, job_id),
             )
             if cur.rowcount != 1:
                 return True
@@ -814,7 +823,7 @@ class WorkerManager:
                 await self.db.execute(
                     """
                     UPDATE jobs
-                    SET status = 'queued', worker_id = NULL
+                    SET status = 'queued', worker_id = NULL, started_at = NULL
                     WHERE id = ? AND status = 'booting'
                     """,
                     (job_id,),

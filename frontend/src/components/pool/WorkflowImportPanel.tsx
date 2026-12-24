@@ -62,6 +62,15 @@ function firstBinding(
   return null;
 }
 
+function extraBindings(
+  bindings: WorkflowBindings,
+  key: BindingKey
+): NodeBinding[] {
+  if (key === "positive" || key === "negative") return [];
+  const value = bindings[key];
+  return Array.isArray(value) ? value.slice(1) : [];
+}
+
 const EMPTY_WEIGHT: ImportWeightInput = {
   repo_id: "",
   revision: "",
@@ -90,7 +99,19 @@ function withBinding(
   if (key === "negative") {
     return { ...bindings, negative: next };
   }
-  return { ...bindings, [key]: next ? [next] : [] };
+  const existing = Array.isArray(bindings[key])
+    ? (bindings[key] as NodeBinding[])
+    : [];
+  if (!next) {
+    return {
+      ...bindings,
+      [key]: key === "width" || key === "height" ? existing.slice(1) : [],
+    };
+  }
+  const rest = existing
+    .slice(1)
+    .filter((item) => item.node !== next.node || item.input !== next.input);
+  return { ...bindings, [key]: [next, ...rest] };
 }
 
 export function WorkflowImportPanel({
@@ -533,9 +554,11 @@ export function WorkflowImportPanel({
             <p className="text-[11px] text-[#62666F]">{dict.pool.workflowBindHint}</p>
             {BINDING_FIELDS.map((key) => {
               const current = firstBinding(bindings, key);
+              const extras = extraBindings(bindings, key);
               const selectedNode = nodes.find((node) => node.id === current?.node);
               return (
-                <div key={key} className="grid grid-cols-3 items-center gap-2">
+                <div key={key} className="space-y-1">
+                <div className="grid grid-cols-3 items-center gap-2">
                   <Label className="text-[11px]">{bindingLabel(key)}</Label>
                   <Select
                     value={
@@ -586,6 +609,14 @@ export function WorkflowImportPanel({
                       ))}
                     </SelectContent>
                   </Select>
+                </div>
+                {extras.length > 0 && (
+                  <p className="pl-[33%] font-mono text-[10px] text-[#62666F]">
+                    {extras
+                      .map((item) => `${item.node}.${item.input}`)
+                      .join(", ")}
+                  </p>
+                )}
                 </div>
               );
             })}

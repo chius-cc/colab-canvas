@@ -376,3 +376,130 @@ async def test_import_flux2_style_workflow_without_scheduler_binding(tmp_path) -
         assert rendered["8"]["inputs"]["sampler_name"] == "euler"
         assert "scheduler" not in rendered["9"]["inputs"]
         assert rendered["7"]["inputs"]["noise_seed"] == 11
+
+
+async def _inspect_and_import(
+    client: httpx.AsyncClient,
+    *,
+    workflow_id: str,
+    graph: dict,
+    commit: str,
+    reuse_weights_from: str,
+    steps: int,
+    cfg: float,
+) -> dict:
+    inspect = await client.post("/api/workflows/inspect", json={"workflow_api": graph})
+    assert inspect.status_code == 200
+    suggested = inspect.json()["suggested_bindings"]
+    created = await client.post(
+        "/api/workflows/import",
+        json={
+            "id": workflow_id,
+            "name": workflow_id,
+            "comfyui_commit": commit,
+            "default_gpu": "L4",
+            "workflow_api": graph,
+            "bindings": suggested,
+            "steps": steps,
+            "cfg": cfg,
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "reuse_weights_from": reuse_weights_from,
+        },
+    )
+    assert created.status_code == 201, created.text
+    return suggested
+
+
+async def test_default_inspect_and_import_flux2_and_img2img_graphs(tmp_path) -> None:
+    settings = make_test_settings(
+        tmp_path,
+        auth_mode="local",
+        initial_admin_email="admin@example.com",
+        initial_admin_password="adminpassword123",
+    )
+    app = create_app(
+        settings,
+        start_background_uploader=False,
+        start_background_workers=False,
+    )
+    flux2_graph = json.loads((REPO_ROOT / "workflows" / "flux2" / "workflow_api.json").read_text())
+    img2img_graph = json.loads(
+        (REPO_ROOT / "workflows" / "img2img" / "workflow_api.json").read_text()
+    )
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        await _login(client, "admin@example.com", "adminpassword123")
+
+        flux2_bindings = await _inspect_and_import(
+            client,
+            workflow_id="flux2-inspected",
+            graph=flux2_graph,
+            commit="908b255d84823bcd8449ce149bdd1ef3706a6490",
+            reuse_weights_from="flux2",
+            steps=4,
+            cfg=1.0,
+        )
+        assert {"node": "7", "input": "noise_seed"} in flux2_bindings["seed"]
+        assert {"node": "9", "input": "steps"} in flux2_bindings["steps"]
+        assert {"node": "10", "input": "cfg"} in flux2_bindings["cfg"]
+        assert {"node": "8", "input": "sampler_name"} in flux2_bindings["sampler_name"]
+        assert flux2_bindings["scheduler"] == []
+        assert {"node": "6", "input": "width"} in flux2_bindings["width"]
+        assert {"node": "9", "input": "width"} in flux2_bindings["width"]
+        assert {"node": "6", "input": "height"} in flux2_bindings["height"]
+        assert {"node": "9", "input": "height"} in flux2_bindings["height"]
+
+        img_bindings = await _inspect_and_import(
+            client,
+            workflow_id="img2img-inspected",
+            graph=img2img_graph,
+            commit="4a4b3409792d499cc36626d76a24fe425f40b5e7",
+            reuse_weights_from="img2img",
+            steps=10,
+            cfg=1.0,
+        )
+        assert {"node": "5", "input": "width"} in img_bindings["width"]
+        assert {"node": "5", "input": "height"} in img_bindings["height"]
+        assert img_bindings["source_image"] == {"node": "4", "input": "image"}
+
+        flux_rendered = app.state.workflows.render_prompt_graph(
+            workflow_id="flux2-inspected",
+            variant="default",
+            is_admin=True,
+            prompt="a quiet courtyard",
+            width=832,
+            height=1216,
+            steps=4,
+            cfg=1.0,
+            sampler_name="euler",
+            scheduler="simple",
+            seed=11,
+        )
+        assert flux_rendered["6"]["inputs"]["width"] == 832
+        assert flux_rendered["9"]["inputs"]["width"] == 832
+        assert flux_rendered["7"]["inputs"]["noise_seed"] == 11
+        assert flux_rendered["9"]["inputs"]["steps"] == 4
+        assert flux_rendered["10"]["inputs"]["cfg"] == 1.0
+
+        img_rendered = app.state.workflows.render_prompt_graph(
+            workflow_id="img2img-inspected",
+            variant="default",
+            is_admin=True,
+            prompt="watercolor study",
+            width=896,
+            height=1152,
+            steps=10,
+            cfg=1.0,
+            sampler_name="euler",
+            scheduler="simple",
+            seed=5,
+            denoise=0.55,
+            source_image_name="source.png",
+        )
+        assert img_rendered["5"]["inputs"]["width"] == 896
+        assert img_rendered["5"]["inputs"]["height"] == 1152
+        assert img_rendered["4"]["inputs"]["image"] == "source.png"

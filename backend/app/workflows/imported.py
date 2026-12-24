@@ -191,52 +191,77 @@ def _has_input(graph: dict[str, Any], node_id: str | None, input_name: str) -> b
     return isinstance(inputs, dict) and input_name in inputs
 
 
+def _scalar_bindings(graph: dict[str, Any], input_names: set[str]) -> list[NodeBinding]:
+    found: list[NodeBinding] = []
+    for node_id, node in graph.items():
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for input_name in input_names:
+            value = inputs.get(input_name)
+            if input_name in inputs and not isinstance(value, list):
+                found.append(NodeBinding(node=node_id, input=input_name))
+    return found
+
+
+def _model_bindings(graph: dict[str, Any]) -> list[NodeBinding]:
+    preferred = (
+        "CFGGuider",
+        "KSampler",
+        "KSamplerAdvanced",
+        "SamplerCustom",
+        "SamplerCustomAdvanced",
+    )
+    found: list[NodeBinding] = []
+    for class_type in preferred:
+        for node_id in _nodes_of(graph, {class_type}):
+            if _has_input(graph, node_id, "model"):
+                found.append(NodeBinding(node=node_id, input="model"))
+    return found
+
+
 def suggest_bindings(graph: dict[str, Any]) -> dict[str, Any]:
     encode_nodes = _nodes_of(graph, {"CLIPTextEncode", "CLIPTextEncodeFlux"})
     positive = encode_nodes[0] if encode_nodes else None
     negative = encode_nodes[1] if len(encode_nodes) > 1 else None
     latent = _first_node(
-        graph, {"EmptyLatentImage", "EmptySD3LatentImage", "EmptyFlux2LatentImage"}
-    )
-    sampler = _first_node(
         graph,
-        {"KSampler", "KSamplerAdvanced", "SamplerCustomAdvanced", "SamplerCustom"},
+        {
+            "EmptyLatentImage",
+            "EmptySD3LatentImage",
+            "EmptyFlux2LatentImage",
+            "ImageScale",
+        },
     )
     unet = _first_node(graph, {"UNETLoader", "UnetLoaderGGUF", "CheckpointLoaderSimple"})
-    clip = _first_node(graph, {"CLIPLoader", "DualCLIPLoader"})
-    vae = _first_node(graph, {"VAELoader"})
+    clip = _first_node(graph, {"CLIPLoader", "DualCLIPLoader", "CheckpointLoaderSimple"})
+    vae = _first_node(graph, {"VAELoader", "CheckpointLoaderSimple"})
     save = _first_node(graph, {"SaveImage", "SaveImageWebsocket"})
     load_image = _first_node(graph, {"LoadImage"})
+    width = _scalar_bindings(graph, {"width"})
+    height = _scalar_bindings(graph, {"height"})
+    batch_nodes = _scalar_bindings(graph, {"batch_size"})
 
-    seed_input = "seed" if _has_input(graph, sampler, "seed") else "noise_seed"
     suggested = ImportBindings(
         positive=NodeBinding(node=positive or "4", input="text"),
         negative=NodeBinding(node=negative, input="text") if negative else None,
-        width=[NodeBinding(node=latent, input="width")]
-        if _has_input(graph, latent, "width")
-        else [],
-        height=[NodeBinding(node=latent, input="height")]
-        if _has_input(graph, latent, "height")
-        else [],
-        batch_size=NodeBinding(node=latent, input="batch_size")
-        if _has_input(graph, latent, "batch_size")
-        else None,
-        seed=[NodeBinding(node=sampler, input=seed_input)]
-        if _has_input(graph, sampler, seed_input)
-        else [],
-        steps=[NodeBinding(node=sampler, input="steps")]
-        if _has_input(graph, sampler, "steps")
-        else [],
-        cfg=[NodeBinding(node=sampler, input="cfg")] if _has_input(graph, sampler, "cfg") else [],
-        sampler_name=[NodeBinding(node=sampler, input="sampler_name")]
-        if _has_input(graph, sampler, "sampler_name")
-        else [],
-        scheduler=[NodeBinding(node=sampler, input="scheduler")]
-        if _has_input(graph, sampler, "scheduler")
-        else [],
-        denoise=[NodeBinding(node=sampler, input="denoise")]
-        if _has_input(graph, sampler, "denoise")
-        else [],
+        width=width,
+        height=height,
+        batch_size=(
+            batch_nodes[0]
+            if batch_nodes
+            else (
+                NodeBinding(node=latent, input="batch_size")
+                if _has_input(graph, latent, "batch_size")
+                else None
+            )
+        ),
+        seed=_scalar_bindings(graph, {"seed", "noise_seed"}),
+        steps=_scalar_bindings(graph, {"steps"}),
+        cfg=_scalar_bindings(graph, {"cfg"}),
+        sampler_name=_scalar_bindings(graph, {"sampler_name"}),
+        scheduler=_scalar_bindings(graph, {"scheduler"}),
+        denoise=_scalar_bindings(graph, {"denoise"}),
         filename_prefix=NodeBinding(node=save, input="filename_prefix")
         if _has_input(graph, save, "filename_prefix")
         else None,
@@ -257,9 +282,7 @@ def suggest_bindings(graph: dict[str, Any]) -> dict[str, Any]:
         if _has_input(graph, load_image, "image")
         else None,
         lora_model_node=unet or "1",
-        sampler_model=[NodeBinding(node=sampler, input="model")]
-        if _has_input(graph, sampler, "model")
-        else [],
+        sampler_model=_model_bindings(graph),
         output_node=save or "9",
     )
     return suggested.model_dump()

@@ -36,6 +36,7 @@ import {
   type UserRole,
   type WorkerRecord,
   type WorkerStatus,
+  type WorkflowManifest,
 } from "@/types/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -65,18 +66,28 @@ import {
 } from "@/components/ui/tooltip";
 import { AccountView } from "@/components/account/AccountView";
 import { UsageReportView } from "@/components/usage/UsageReportView";
+import { WorkflowImportPanel } from "@/components/pool/WorkflowImportPanel";
 
-export type ConsoleTab = "compute" | "assistant" | "loras" | "access" | "usage" | "account";
+export type ConsoleTab =
+  | "compute"
+  | "assistant"
+  | "loras"
+  | "workflows"
+  | "access"
+  | "usage"
+  | "account";
 
 interface PoolAdminViewProps {
   user: AuthUser;
   workers: WorkerRecord[];
   accounts: ColabAccount[];
   loras: LoraRecord[];
+  workflows: WorkflowManifest[];
   activeTab: ConsoleTab;
   onTabChange: (tab: ConsoleTab) => void;
   onPoolChanged: () => Promise<void>;
   onLorasChanged: () => Promise<void>;
+  onWorkflowsChanged: () => Promise<void>;
   onAssistantConfigSaved: () => Promise<void>;
 }
 
@@ -85,10 +96,12 @@ export function PoolAdminView({
   workers,
   accounts,
   loras,
+  workflows,
   activeTab,
   onTabChange,
   onPoolChanged,
   onLorasChanged,
+  onWorkflowsChanged,
   onAssistantConfigSaved,
 }: PoolAdminViewProps) {
   const { dict } = useI18n();
@@ -595,6 +608,10 @@ export function PoolAdminView({
                 <TabsTrigger value="loras">
                   <Layers className="h-3.5 w-3.5" />
                   {dict.pool.tabs.loras}
+                </TabsTrigger>
+                <TabsTrigger value="workflows">
+                  <Upload className="h-3.5 w-3.5" />
+                  {dict.pool.tabs.workflows}
                 </TabsTrigger>
                 <TabsTrigger value="access">
                   <Users className="h-3.5 w-3.5" />
@@ -1141,6 +1158,15 @@ export function PoolAdminView({
                 </Button>
               </div>
             </form>
+          </TabsContent>
+        )}
+
+        {isAdmin && (
+          <TabsContent value="workflows">
+            <WorkflowImportPanel
+              workflows={workflows}
+              onChanged={onWorkflowsChanged}
+            />
           </TabsContent>
         )}
 

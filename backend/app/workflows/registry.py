@@ -38,7 +38,7 @@ class VariantSpec(BaseModel):
     label: str
     description: str = ""
     admin_only: bool = False
-    weight: WeightSpec
+    weight: WeightSpec | None = None
     extra_weights: list[WeightSpec] = Field(default_factory=list)
     clip_filename: str | None = None
     vae_filename: str | None = None
@@ -146,7 +146,10 @@ class LoadedWorkflow:
 
 
 def variant_weights(manifest: WorkflowManifest, variant: VariantSpec) -> list[WeightSpec]:
-    return [*manifest.shared_weights, *variant.extra_weights, variant.weight]
+    weights = [*manifest.shared_weights, *variant.extra_weights]
+    if variant.weight is not None:
+        weights.append(variant.weight)
+    return weights
 
 
 def _set_input(graph: dict[str, Any], binding: NodeBinding | None, value: Any) -> None:
@@ -170,26 +173,41 @@ def _set_inputs(graph: dict[str, Any], bindings: list[NodeBinding], value: Any) 
 class WorkflowRegistry:
     """Loads `workflows/*/manifest.yaml` and `workflow_api.json` packs."""
 
-    def __init__(self, workflows_dir: Path) -> None:
+    def __init__(self, workflows_dir: Path, imported_dir: Path | None = None) -> None:
         self.workflows_dir = workflows_dir
+        self.imported_dir = imported_dir
         self._workflows: dict[str, LoadedWorkflow] = {}
+        self._imported_ids: set[str] = set()
         self.reload()
+
+    def _load_pack_dir(self, pack_dir: Path, *, imported: bool) -> None:
+        manifest_path = pack_dir / "manifest.yaml"
+        graph_path = pack_dir / "workflow_api.json"
+        if not manifest_path.is_file() or not graph_path.is_file():
+            return
+        raw_manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest = WorkflowManifest.model_validate(raw_manifest)
+        graph = json.loads(graph_path.read_text(encoding="utf-8"))
+        if imported and manifest.id in self._workflows:
+            return
+        self._workflows[manifest.id] = LoadedWorkflow(manifest, graph)
+        if imported:
+            self._imported_ids.add(manifest.id)
 
     def reload(self) -> None:
         self._workflows.clear()
-        if not self.workflows_dir.exists():
-            return
-        for pack_dir in sorted(self.workflows_dir.iterdir()):
-            if not pack_dir.is_dir():
-                continue
-            manifest_path = pack_dir / "manifest.yaml"
-            graph_path = pack_dir / "workflow_api.json"
-            if not manifest_path.is_file() or not graph_path.is_file():
-                continue
-            raw_manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-            manifest = WorkflowManifest.model_validate(raw_manifest)
-            graph = json.loads(graph_path.read_text(encoding="utf-8"))
-            self._workflows[manifest.id] = LoadedWorkflow(manifest, graph)
+        self._imported_ids.clear()
+        if self.workflows_dir.exists():
+            for pack_dir in sorted(self.workflows_dir.iterdir()):
+                if pack_dir.is_dir():
+                    self._load_pack_dir(pack_dir, imported=False)
+        if self.imported_dir is not None and self.imported_dir.exists():
+            for pack_dir in sorted(self.imported_dir.iterdir()):
+                if pack_dir.is_dir():
+                    try:
+                        self._load_pack_dir(pack_dir, imported=True)
+                    except Exception:
+                        continue
 
     def get(self, workflow_id: str) -> LoadedWorkflow:
         wf = self._workflows.get(workflow_id)
@@ -209,8 +227,15 @@ class WorkflowRegistry:
             }
             data = m.model_dump()
             data["variants"] = {k: v.model_dump() for k, v in visible_variants.items()}
+            data["imported"] = wf.manifest.id in self._imported_ids
             items.append(data)
         return items
+
+    def is_imported(self, workflow_id: str) -> bool:
+        return workflow_id in self._imported_ids
+
+    def builtin_ids(self) -> set[str]:
+        return {wf_id for wf_id in self._workflows if wf_id not in self._imported_ids}
 
     def render_prompt_graph(
         self,
@@ -352,7 +377,8 @@ class WorkflowRegistry:
             )
 
         graph = copy.deepcopy(wf.template_graph)
-        _set_input(graph, bind.unet_name, Path(vspec.weight.target_path).name)
+        if vspec.weight is not None:
+            _set_input(graph, bind.unet_name, Path(vspec.weight.target_path).name)
         if vspec.clip_filename:
             _set_input(graph, bind.clip_name, vspec.clip_filename)
         if vspec.vae_filename:

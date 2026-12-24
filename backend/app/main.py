@@ -78,7 +78,7 @@ def create_app(
             events=events,
             poll_seconds=cfg.outbox_poll_seconds,
         )
-        workflows = WorkflowRegistry(cfg.workflows_dir)
+        workflows = WorkflowRegistry(cfg.workflows_dir, cfg.imported_workflows_dir)
 
         gateway = colab_gateway or ColabGateway(
             ssh_dir=cfg.ssh_dir,

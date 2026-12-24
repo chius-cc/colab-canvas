@@ -444,6 +444,8 @@ export interface StudioContextSnapshot {
   batch_size: number;
   gpu_type: GpuTier;
   loras: LoraInput[];
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
 }
 
 export type SseConnectionState = "connecting" | "live" | "reconnecting" | "offline";

@@ -2,7 +2,7 @@
 
 > **项目定位**：Bring Your Own Paid Colab Accounts — Self-Hosted AI Art Studio & Colab GPU Pool
 > **代码仓库**：`github.com/chius-cc/colab-canvas`
-> **文档状态**：v0.2.4 架构（对齐当前代码；Drive / P0-4 仍延期；成员读隔离为下一步行为变化）
+> **文档状态**：v0.2.4 架构（对齐当前代码；Drive / P0-4 仍延期；成员读隔离已落地）
 
 ---
 
@@ -165,8 +165,8 @@ workflows/
 
 - **网络边界**：本地运行绑定 `127.0.0.1`。Compose 宿主机映射为 `127.0.0.1:8000:8000`。容器内进程可监听 `0.0.0.0` 以便 compose 网内转发，**宿主机不得把应用端口发布到公网**。
 - **配额护栏**：单次批量上限 4；每人同时排队任务上限 2；每日出图配额；GPU 档位权限（成员默认只用 L4）。
-- **当前隔离（v0.2.4）是写隔离**：取消任务、改收藏、删图要求本人或管理员。任意已登录用户仍可 `GET /api/jobs`、`GET /api/jobs/{id}`、`GET /api/images` 以及他人缩略图 / 原图。SSE 已按 `user_id` / `admin_only` 过滤；管理与账号池接口要求管理员。
-- **下一步行为变化是成员读隔离**：成员将只能看到自己的任务、提示词、图库缩略图和原图；管理员仍可见全部。写隔离规则保持。本文档对齐阶段不改这些 API。
+- **成员读隔离已落地**：成员只能读取自己的任务、提示词、图库缩略图和原图。`GET /api/jobs` 与 `GET /api/images` 对成员强制按本人过滤；按他人 id 读取任务、缩略图或原图返回 403。管理员仍可见全部。
+- **写隔离保持**：取消任务、改收藏、删图要求本人或管理员。SSE 已按 `user_id` / `admin_only` 过滤；管理与账号池接口要求管理员。
 - **SSE 规范**：响应头 `Cache-Control: no-cache`、`X-Accel-Buffering: no`；每 15–30 秒发送 `: ping` 心跳注释，防止 Cloudflare 空闲断连；前端断线自动重连并带 `Last-Event-ID` 补发。
 
 ### 3.6 Frontend 架构与视觉规范
@@ -178,7 +178,7 @@ workflows/
 - **主要视图**：
   1. **Studio**：变体切换、正负提示词、比例预设、Steps / CFG / Seed、Batch 1–4、LoRA、已授权 GPU 档位；草稿持久化；失败任务可重试。
   2. **AI 对话**：OpenAI 兼容助手（`/api/assistant`），管理员配置上游。
-  3. **Gallery**：WebP 瀑布流，关键词搜索，按用户 / 变体 / 收藏筛选；Lightbox 支持方向键；完整参数、原图下载、上传状态，以及 Remix。
+  3. **Gallery**：WebP 瀑布流，关键词搜索，按变体 / 收藏筛选；管理员可在全部作品与自己的作品之间切换，成员默认且仅能看到自己的作品。Lightbox 支持方向键；完整参数、原图下载、上传状态，以及 Remix。
   4. **Pool & Admin**（管理员）：账号余额、`managed` / `external` 会话、Emergency Stop、队列、LoRA 登记、邀请码、配额与 GPU 授权。
   5. **个人中心**（成员）：账号信息、配额与已授权 GPU。
 - **GPU UI**：可选档为 `L4` / `A100` / `G4`。`frontend/src/` 不得出现 `T4`。
@@ -255,8 +255,8 @@ sequenceDiagram
 | Auth | `GET /api/auth/status`、`/me`；`POST /api/auth/setup`、`/login`、`/register`、`/logout`、`/change-password` | 登录态、鉴权模式、剩余配额；邀请码注册 |
 | Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
 | Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`POST/DELETE /api/loras`（管理员） | 表单 Schema；LoRA 列表与登记。当前无自定义工作流导入 API |
-| Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。v0.2.4 的 GET 仍是写隔离：登录用户默认可读全站任务 |
-| Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。v0.2.4 的读取仍对任意登录用户开放 |
+| Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。成员只能列出和读取自己的任务与提示词；管理员可读全站任务。取消仍限本人或管理员 |
+| Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。成员只能列出和读取自己的缩略图与原图；管理员可读全部。收藏/删除仍限本人或管理员 |
 | Pool & Admin | `GET/POST/PATCH/DELETE /api/pool/accounts`；`POST /api/pool/accounts/refresh`；`GET /api/pool/workers`；`POST /api/pool/workers/{id}/stop`；`GET/POST/DELETE /api/admin/invites`；`GET/PATCH /api/admin/users` | 账号导入与余额、会话（区分 managed/external）、紧急停机、邀请码、配额与 GPU 授权 |
 | Events | `GET /api/events` | SSE：任务状态、冷启动阶段、进度、余额、上传状态 |
 

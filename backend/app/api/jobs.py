@@ -102,6 +102,14 @@ async def _fetch_job_with_images(
     )
 
 
+def _require_job_read_access(user: UserRecord, owner_id: str) -> None:
+    if owner_id != user.id and not user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the job owner or an admin can read this job",
+        )
+
+
 @router.post("", status_code=status.HTTP_202_ACCEPTED)
 async def submit_job(
     body: CreateJobRequest,
@@ -216,7 +224,7 @@ async def list_jobs(
 ) -> dict[str, Any]:
     clauses: list[str] = []
     params: list[Any] = []
-    if mine:
+    if mine or not user.is_admin:
         clauses.append("j.user_id = ?")
         params.append(user.id)
     if status_filter:
@@ -259,11 +267,13 @@ async def list_jobs(
 async def get_job(
     job_id: str,
     request: Request,
-    _user: UserRecord = Depends(get_current_user),
+    user: UserRecord = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> dict[str, Any]:
     worker_manager: WorkerManager = request.app.state.worker_manager
-    return {"job": await _fetch_job_with_images(db, job_id, worker_manager=worker_manager)}
+    job = await _fetch_job_with_images(db, job_id, worker_manager=worker_manager)
+    _require_job_read_access(user, str(job["user_id"]))
+    return {"job": job}
 
 
 @router.post("/{job_id}/cancel")

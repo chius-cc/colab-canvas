@@ -129,6 +129,7 @@ workflows/<id>/
 └── workflow_api.json    # ComfyUI API Format 图
 
 当前包：anima、z-image-turbo、flux2、qwen-image、hires-fix、img2img
+管理员还可把自定义 `workflow_api.json` 导入到数据目录 `imported_workflows/<id>/`，并绑定提示词与采样参数。导入包与内置包共用同一 Registry 与任务队列。
 ```
 
 - **一个包、变体做成参数**：`variant` 枚举，权重均来自 Hugging Face `circlestone-labs/Anima`（`split_files/` 布局）：
@@ -151,6 +152,7 @@ workflows/<id>/
   | `hires-fix` | Anima `turbo` / `aesthetic` | `circlestone-labs/Anima` | 与 Anima 相同 SHA256 与 ComfyUI `4a4b3409792d499cc36626d76a24fe425f40b5e7` |
   | `img2img` | Anima `turbo` / `aesthetic` | `circlestone-labs/Anima` | 同上；源图来自本人上传或本人图库，读隔离仍然生效 |
   各文件的 filename、SHA256 与 size 写在对应 `manifest.yaml`。FLUX.2 选用 Klein 4B，以便成员默认 L4 能加载；完整 FLUX.2 Dev 权重体积超出该档位。
+- **自定义工作流导入**：仅管理员可 `POST /api/workflows/inspect`、`POST /api/workflows/import`、`PUT /api/workflows/{id}`、`DELETE /api/workflows/{id}`。成员可以在 `GET /api/workflows` 看到已导入工作流并提交任务，但不能导入、替换或删除。内置包不可删除。默认 GPU 仍只能是 L4 / A100 / G4。
 
 ### 3.4 Storage Adapter（本地主存储 + Outbox）
 
@@ -263,7 +265,7 @@ sequenceDiagram
 | Health | `GET /api/health` | 返回 `status` 与当前应用版本 |
 | Auth | `GET /api/auth/status`、`/me`；`POST /api/auth/setup`、`/login`、`/register`、`/logout`、`/change-password` | 登录态、鉴权模式、剩余配额；邀请码注册 |
 | Assistant | `GET /api/assistant/status`；`GET/PUT /api/assistant/config`（管理员）；`POST /api/assistant/models`、`/chat` | OpenAI 兼容助手 |
-| Workflows & LoRAs | `GET /api/workflows`；`GET /api/loras`；`GET /api/loras/{id}/preview`；`POST/DELETE /api/loras`、`POST /api/loras/{id}/preview`、`POST /api/loras/{id}/precache`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；LoRA 列表、预览与预缓存；img2img 源图。上传读取遵守成员读隔离。当前无自定义工作流导入 API |
+| Workflows & LoRAs | `GET /api/workflows`；`POST /api/workflows/inspect`、`POST /api/workflows/import`、`PUT/DELETE /api/workflows/{id}`（管理员）；`GET /api/loras`；`GET /api/loras/{id}/preview`；`POST/DELETE /api/loras`、`POST /api/loras/{id}/preview`、`POST /api/loras/{id}/precache`（管理员）；`POST /api/uploads` 与 `GET /api/uploads/{id}` | 表单 Schema；管理员导入自定义工作流并绑定参数；LoRA 列表、预览与预缓存；img2img 源图。上传读取遵守成员读隔离。成员不能导入、替换或删除工作流 |
 | Jobs | `POST /api/jobs`；`GET /api/jobs`、`/api/jobs/{id}`；`POST /api/jobs/{id}/cancel` | 提交、查询、取消。成员只能列出和读取自己的任务与提示词；管理员可读全站任务。取消仍限本人或管理员 |
 | Usage | `GET /api/usage`；`GET /api/usage/users/{user_id}` | 按人 CU 估算。成员只能读自己的用量；管理员可读全部。报表不含提示词 |
 | Gallery | `GET /api/images`；`GET /api/images/{id}/thumb`；`GET /api/images/{id}/original`（支持 Range）；`PATCH/DELETE /api/images/{id}` | 画廊、缩略图、原图、收藏/删除。成员只能列出和读取自己的缩略图与原图；管理员可读全部。收藏/删除仍限本人或管理员 |

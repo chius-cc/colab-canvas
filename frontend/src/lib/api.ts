@@ -14,6 +14,7 @@ import type {
   FetchAssistantModelsRequest,
   FetchAssistantModelsResponse,
   ImageListResponse,
+  ImportWorkflowRequest,
   ImageRecord,
   InviteCode,
   JobRecord,
@@ -29,6 +30,7 @@ import type {
   WorkerRecord,
   SourceUpload,
   UsageReport,
+  WorkflowInspectResult,
   WorkflowManifest,
 } from "@/types/api";
 
@@ -135,6 +137,28 @@ export const authApi = {
 
 export const workflowsApi = {
   list: () => apiFetch<{ workflows: WorkflowManifest[] }>("/api/workflows"),
+  inspect: (workflow_api: Record<string, unknown>) =>
+    apiFetch<WorkflowInspectResult>("/api/workflows/inspect", {
+      method: "POST",
+      body: JSON.stringify({ workflow_api }),
+    }),
+  importWorkflow: (body: ImportWorkflowRequest) =>
+    apiFetch<{ workflow: WorkflowManifest }>("/api/workflows/import", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  replace: (workflowId: string, body: ImportWorkflowRequest) =>
+    apiFetch<{ workflow: WorkflowManifest }>(
+      `/api/workflows/${encodeURIComponent(workflowId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      }
+    ),
+  remove: (workflowId: string) =>
+    apiFetch<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(workflowId)}`, {
+      method: "DELETE",
+    }),
 };
 
 export const uploadsApi = {

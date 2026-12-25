@@ -117,8 +117,81 @@ export interface VariantSpec {
   label: string;
   description: string;
   admin_only: boolean;
-  weight: WeightSpec;
+  weight: WeightSpec | null;
   defaults: VariantDefaults;
+}
+
+export interface NodeBinding {
+  node: string;
+  input: string;
+}
+
+export interface WorkflowNodeInfo {
+  id: string;
+  class_type: string;
+  inputs: string[];
+}
+
+export interface WorkflowInspectResult {
+  nodes: WorkflowNodeInfo[];
+  suggested_bindings: WorkflowBindings;
+}
+
+export interface WorkflowBindings {
+  positive: NodeBinding;
+  negative?: NodeBinding | null;
+  width: NodeBinding[];
+  height: NodeBinding[];
+  batch_size?: NodeBinding | null;
+  seed: NodeBinding[];
+  steps: NodeBinding[];
+  cfg: NodeBinding[];
+  sampler_name: NodeBinding[];
+  scheduler: NodeBinding[];
+  denoise?: NodeBinding[];
+  filename_prefix?: NodeBinding | null;
+  unet_name?: NodeBinding | null;
+  clip_name?: NodeBinding | null;
+  vae_name?: NodeBinding | null;
+  source_image?: NodeBinding | null;
+  lora_model_node: string;
+  lora_model_output?: number;
+  sampler_model?: NodeBinding[];
+  output_node: string;
+}
+
+export interface ImportWorkflowRequest {
+  id: string;
+  name: string;
+  description?: string;
+  comfyui_commit: string;
+  default_gpu: GpuTier;
+  prompt_hint?: string;
+  supports_loras?: boolean;
+  workflow_api: Record<string, unknown>;
+  bindings: WorkflowBindings;
+  variant_id?: string;
+  variant_label?: string;
+  steps?: number;
+  cfg?: number;
+  sampler_name?: string;
+  scheduler?: string;
+  negative_prompt?: string;
+  weight?: WeightSpec | ImportWeightInput | null;
+  shared_weights?: Array<WeightSpec | ImportWeightInput>;
+  reuse_weights_from?: string | null;
+  replace?: boolean;
+}
+
+export interface ImportWeightInput {
+  repo_id: string;
+  revision?: string | null;
+  sha256: string;
+  filename?: string;
+  repo_path?: string;
+  target_dir?: string;
+  target_path?: string;
+  size_bytes?: number;
 }
 
 export interface ResolutionPreset {
@@ -162,6 +235,7 @@ export interface WorkflowManifest {
   variants: Record<string, VariantSpec>;
   resolution_presets: ResolutionPreset[];
   bounds: ParamBounds;
+  imported?: boolean;
 }
 
 export type LoraCacheStatus = "none" | "pending" | "cached" | "error";

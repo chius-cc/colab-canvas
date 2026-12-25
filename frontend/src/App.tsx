@@ -206,6 +206,11 @@ export function App() {
     setLoras(res.loras);
   }, []);
 
+  const refreshWorkflows = useCallback(async () => {
+    const res = await workflowsApi.list();
+    setWorkflows(res.workflows);
+  }, []);
+
   const refreshPool = useCallback(
     async (roleOverride?: AuthUser["role"]) => {
       const role = roleOverride ?? user?.role;
@@ -857,10 +862,12 @@ export function App() {
               workers={workers}
               accounts={accounts}
               loras={loras}
+              workflows={workflows}
               activeTab={consoleTab}
               onTabChange={setConsoleTab}
               onPoolChanged={() => refreshPool(user.role)}
               onLorasChanged={refreshLoras}
+              onWorkflowsChanged={refreshWorkflows}
               onAssistantConfigSaved={refreshAssistantStatus}
             />
           )}

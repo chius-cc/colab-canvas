@@ -33,6 +33,7 @@ Current documented release: **v0.2.4**.
 - **LoRA previews and pre-cache**: admins can register a LoRA with an optional preview image. Listing returns that preview when one exists. Admins can pre-cache weights onto a running managed worker before a job needs them; job execution still downloads a LoRA on demand if the worker cache misses. Pre-cache never starts a new Colab session.
 - **Bilingual UI**: Chinese and English, plus an OpenAI-compatible assistant and a member account page.
 - **Per-user CU estimates**: members can read only their own estimated CU usage. Admins can read every user's estimate. The report uses GPU occupancy time and published tier rates; it is not an invoice.
+- **Custom workflow import**: administrators can upload a `workflow_api.json`, bind Studio parameters, and publish the workflow to the picker. Members can run imported workflows. Members cannot import, replace, or delete them. Built-in packs stay read-only.
 - **GPU tiers**: members default to **L4 only**. Admins may grant **A100** or **G4**. **T4 is never offered in the UI.**
 - **Local-disk primary storage**: thumbnails, originals, SQLite, and the outbox live on the data volume. Google Drive remains deferred.
 

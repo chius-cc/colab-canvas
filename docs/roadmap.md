@@ -90,7 +90,7 @@
 2. **更多工作流包**（已落地）：Z-Image-Turbo、FLUX.2 Klein 4B、Qwen-Image、Hires Fix、img2img。权重 revision / SHA256 与 ComfyUI commit 写在各包 `manifest.yaml`。默认 GPU 仍为 L4，不得回退 T4。
 3. **LoRA 预缓存与预览图**（已落地）。管理员登记时可上传预览图；列表返回预览。管理员可请求预缓存：有受管 Worker 时提前下载权重，没有 Worker 时记为 pending，等下一台受管 Worker 就绪后再下。预缓存不新开 Colab 会话。任务执行仍按需下载，作为缓存未命中回退。
 4. **按人 CU 估算报表**（已落地）。`GET /api/usage` 按任务 GPU 占用时长与档位小时费率估算用量。成员只能读自己的报表；管理员可读全部。个人中心与管理台展示双语报表。
-5. **管理员网页导入自定义工作流**。当前 `GET /api/workflows` 只读磁盘 Registry。
+5. **管理员网页导入自定义工作流**（已落地）。管理员可在管理台上传 `workflow_api.json`、绑定参数并导入。导入工作流出现在绘图页选择器，并走现有任务队列。成员不能导入、替换或删除。内置包保持只读。
 6. **runtime proxy 替代 SSH 的可行性调研**。仅调研，不替换现有 ControlMaster；任何 Colab 调用仍只能经过 `backend/app/colab/gateway.py`。
 
 成员读隔离已落地。Phase 2 仍按上面的顺序推进。

@@ -18,6 +18,7 @@ class WeightSpec(BaseModel):
     target_path: str
     sha256: str
     size_bytes: int
+    revision: str | None = None
 
 
 class VariantDefaults(BaseModel):
@@ -27,6 +28,10 @@ class VariantDefaults(BaseModel):
     scheduler: str
     positive_prefix: str = ""
     negative_prompt: str = ""
+    denoise: float = 1.0
+    hires_scale: float = 1.5
+    hires_denoise: float = 0.45
+    hires_steps: int | None = None
 
 
 class VariantSpec(BaseModel):
@@ -34,6 +39,9 @@ class VariantSpec(BaseModel):
     description: str = ""
     admin_only: bool = False
     weight: WeightSpec
+    extra_weights: list[WeightSpec] = Field(default_factory=list)
+    clip_filename: str | None = None
+    vae_filename: str | None = None
     defaults: VariantDefaults
 
 
@@ -53,8 +61,57 @@ class ParamBounds(BaseModel):
     min_cfg: float = 1.0
     max_cfg: float = 12.0
     max_batch_size: int = 4
+    min_denoise: float = 0.05
+    max_denoise: float = 1.0
+    min_hires_scale: float = 1.0
+    max_hires_scale: float = 2.0
     allowed_samplers: list[str]
     allowed_schedulers: list[str]
+
+
+class NodeBinding(BaseModel):
+    node: str
+    input: str
+
+
+class GraphBindings(BaseModel):
+    unet_name: NodeBinding | None = NodeBinding(node="1", input="unet_name")
+    clip_name: NodeBinding | None = None
+    vae_name: NodeBinding | None = None
+    positive: NodeBinding | None = NodeBinding(node="4", input="text")
+    negative: NodeBinding | None = NodeBinding(node="5", input="text")
+    width: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="6", input="width")]
+    )
+    height: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="6", input="height")]
+    )
+    batch_size: NodeBinding | None = NodeBinding(node="6", input="batch_size")
+    seed: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="7", input="seed")]
+    )
+    steps: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="7", input="steps")]
+    )
+    cfg: list[NodeBinding] = Field(default_factory=lambda: [NodeBinding(node="7", input="cfg")])
+    sampler_name: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="7", input="sampler_name")]
+    )
+    scheduler: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="7", input="scheduler")]
+    )
+    denoise: list[NodeBinding] = Field(default_factory=list)
+    filename_prefix: NodeBinding | None = NodeBinding(node="9", input="filename_prefix")
+    source_image: NodeBinding | None = None
+    hires_scale: NodeBinding | None = None
+    hires_denoise: list[NodeBinding] = Field(default_factory=list)
+    hires_steps: list[NodeBinding] = Field(default_factory=list)
+    lora_model_node: str = "1"
+    lora_model_output: int = 0
+    sampler_model: list[NodeBinding] = Field(
+        default_factory=lambda: [NodeBinding(node="7", input="model")]
+    )
+    output_node: str = "9"
 
 
 class WorkflowManifest(BaseModel):
@@ -66,11 +123,15 @@ class WorkflowManifest(BaseModel):
     prompt_hint: str = ""
     supports_loras: bool = True
     max_loras: int = 4
+    requires_source_image: bool = False
+    supports_denoise: bool = False
+    supports_hires: bool = False
     shared_weights: list[WeightSpec] = Field(default_factory=list)
     default_variant: str
     variants: dict[str, VariantSpec]
     resolution_presets: list[ResolutionPreset] = Field(default_factory=list)
     bounds: ParamBounds
+    bindings: GraphBindings = Field(default_factory=GraphBindings)
 
 
 class LoraSelection(BaseModel):
@@ -82,6 +143,28 @@ class LoadedWorkflow:
     def __init__(self, manifest: WorkflowManifest, template_graph: dict[str, Any]) -> None:
         self.manifest = manifest
         self.template_graph = template_graph
+
+
+def variant_weights(manifest: WorkflowManifest, variant: VariantSpec) -> list[WeightSpec]:
+    return [*manifest.shared_weights, *variant.extra_weights, variant.weight]
+
+
+def _set_input(graph: dict[str, Any], binding: NodeBinding | None, value: Any) -> None:
+    if binding is None:
+        return
+    node = graph.get(binding.node)
+    if not isinstance(node, dict):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Workflow graph is missing node '{binding.node}'",
+        )
+    inputs = node.setdefault("inputs", {})
+    inputs[binding.input] = value
+
+
+def _set_inputs(graph: dict[str, Any], bindings: list[NodeBinding], value: Any) -> None:
+    for binding in bindings:
+        _set_input(graph, binding, value)
 
 
 class WorkflowRegistry:
@@ -147,9 +230,15 @@ class WorkflowRegistry:
         seed: int = 42,
         loras: list[LoraSelection] | None = None,
         filename_prefix: str = "colab_canvas",
+        denoise: float | None = None,
+        source_image_name: str | None = None,
+        hires_scale: float | None = None,
+        hires_denoise: float | None = None,
+        hires_steps: int | None = None,
     ) -> dict[str, Any]:
         wf = self.get(workflow_id)
         m = wf.manifest
+        bind = m.bindings
 
         vspec = m.variants.get(variant)
         if vspec is None:
@@ -182,12 +271,28 @@ class WorkflowRegistry:
                 detail=f"batch_size must be between 1 and {b.max_batch_size}",
             )
 
+        if m.requires_source_image and not source_image_name:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Workflow '{workflow_id}' requires a source image",
+            )
+
         eff_steps = steps if steps is not None else vspec.defaults.steps
         eff_cfg = cfg if cfg is not None else vspec.defaults.cfg
         eff_sampler = sampler_name or vspec.defaults.sampler_name
         eff_scheduler = scheduler or vspec.defaults.scheduler
         eff_negative = (
             negative_prompt if negative_prompt is not None else vspec.defaults.negative_prompt
+        )
+        eff_denoise = denoise if denoise is not None else vspec.defaults.denoise
+        eff_hires_scale = hires_scale if hires_scale is not None else vspec.defaults.hires_scale
+        eff_hires_denoise = (
+            hires_denoise if hires_denoise is not None else vspec.defaults.hires_denoise
+        )
+        eff_hires_steps = (
+            hires_steps
+            if hires_steps is not None
+            else (vspec.defaults.hires_steps or max(1, eff_steps // 2))
         )
 
         if not (b.min_steps <= eff_steps <= b.max_steps):
@@ -210,6 +315,29 @@ class WorkflowRegistry:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Unsupported scheduler '{eff_scheduler}'",
             )
+        if m.supports_denoise and not (b.min_denoise <= eff_denoise <= b.max_denoise):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"denoise must be between {b.min_denoise} and {b.max_denoise}",
+            )
+        if m.supports_hires:
+            if not (b.min_hires_scale <= eff_hires_scale <= b.max_hires_scale):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"hires_scale must be between {b.min_hires_scale} and {b.max_hires_scale}"
+                    ),
+                )
+            if not (b.min_denoise <= eff_hires_denoise <= b.max_denoise):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"hires_denoise must be between {b.min_denoise} and {b.max_denoise}",
+                )
+            if not (b.min_steps <= eff_hires_steps <= b.max_steps):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"hires_steps must be between {b.min_steps} and {b.max_steps}",
+                )
 
         lora_list = loras or []
         if lora_list and not m.supports_loras:
@@ -224,14 +352,20 @@ class WorkflowRegistry:
             )
 
         graph = copy.deepcopy(wf.template_graph)
-        graph["1"]["inputs"]["unet_name"] = Path(vspec.weight.target_path).name
-        graph["4"]["inputs"]["text"] = prompt
-        graph["5"]["inputs"]["text"] = eff_negative
-        graph["6"]["inputs"]["width"] = width
-        graph["6"]["inputs"]["height"] = height
-        graph["6"]["inputs"]["batch_size"] = batch_size
+        _set_input(graph, bind.unet_name, Path(vspec.weight.target_path).name)
+        if vspec.clip_filename:
+            _set_input(graph, bind.clip_name, vspec.clip_filename)
+        if vspec.vae_filename:
+            _set_input(graph, bind.vae_name, vspec.vae_filename)
+        _set_input(graph, bind.positive, prompt)
+        _set_input(graph, bind.negative, eff_negative)
+        _set_inputs(graph, bind.width, width)
+        _set_inputs(graph, bind.height, height)
+        _set_input(graph, bind.batch_size, batch_size)
+        if source_image_name:
+            _set_input(graph, bind.source_image, source_image_name)
 
-        model_ref: list[Any] = ["1", 0]
+        model_ref: list[Any] = [bind.lora_model_node, bind.lora_model_output]
         for idx, lora in enumerate(lora_list):
             node_id = str(100 + idx)
             graph[node_id] = {
@@ -244,11 +378,18 @@ class WorkflowRegistry:
             }
             model_ref = [node_id, 0]
 
-        graph["7"]["inputs"]["model"] = model_ref
-        graph["7"]["inputs"]["seed"] = seed
-        graph["7"]["inputs"]["steps"] = eff_steps
-        graph["7"]["inputs"]["cfg"] = eff_cfg
-        graph["7"]["inputs"]["sampler_name"] = eff_sampler
-        graph["7"]["inputs"]["scheduler"] = eff_scheduler
-        graph["9"]["inputs"]["filename_prefix"] = filename_prefix
+        for model_binding in bind.sampler_model:
+            _set_input(graph, model_binding, model_ref)
+        _set_inputs(graph, bind.seed, seed)
+        _set_inputs(graph, bind.steps, eff_steps)
+        _set_inputs(graph, bind.cfg, eff_cfg)
+        _set_inputs(graph, bind.sampler_name, eff_sampler)
+        _set_inputs(graph, bind.scheduler, eff_scheduler)
+        if m.supports_denoise or bind.denoise:
+            _set_inputs(graph, bind.denoise, eff_denoise)
+        if m.supports_hires:
+            _set_input(graph, bind.hires_scale, eff_hires_scale)
+            _set_inputs(graph, bind.hires_denoise, eff_hires_denoise)
+            _set_inputs(graph, bind.hires_steps, eff_hires_steps)
+        _set_input(graph, bind.filename_prefix, filename_prefix)
         return graph

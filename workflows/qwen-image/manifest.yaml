@@ -1,0 +1,112 @@
+id: qwen-image
+name: Qwen-Image
+description: Qwen-Image 20B text-to-image model, Comfy-Org FP8 repack
+comfyui_commit: "908b255d84823bcd8449ce149bdd1ef3706a6490"
+default_gpu: L4
+prompt_hint: "Qwen-Image follows long natural-language prompts, including bilingual text rendering. Official square size is 1328x1328."
+supports_loras: true
+max_loras: 4
+requires_source_image: false
+supports_denoise: false
+supports_hires: false
+
+shared_weights:
+  - repo_id: Comfy-Org/Qwen-Image_ComfyUI
+    repo_path: split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+    target_path: text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+    sha256: cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4
+    size_bytes: 9384670680
+    revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc"
+  - repo_id: Comfy-Org/Qwen-Image_ComfyUI
+    repo_path: split_files/vae/qwen_image_vae.safetensors
+    target_path: vae/qwen_image_vae.safetensors
+    sha256: a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f
+    size_bytes: 253806246
+    revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc"
+
+default_variant: fp8
+variants:
+  fp8:
+    label: Qwen-Image FP8
+    description: Official FP8 DiT and FP8 scaled text encoder (20 steps, CFG 4.0)
+    admin_only: false
+    clip_filename: qwen_2.5_vl_7b_fp8_scaled.safetensors
+    vae_filename: qwen_image_vae.safetensors
+    weight:
+      repo_id: Comfy-Org/Qwen-Image_ComfyUI
+      repo_path: split_files/diffusion_models/qwen_image_fp8_e4m3fn.safetensors
+      target_path: diffusion_models/qwen_image_fp8_e4m3fn.safetensors
+      sha256: 98763a127701eb6fb59096f7742cb3aa7d64ed510b9f4e882d8351f8176e3ce3
+      size_bytes: 20430635136
+      revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc"
+    defaults:
+      steps: 20
+      cfg: 4.0
+      sampler_name: euler
+      scheduler: simple
+      negative_prompt: ""
+
+resolution_presets:
+  - id: square
+    label: "1:1 (1328x1328)"
+    width: 1328
+    height: 1328
+  - id: portrait_23
+    label: "2:3 Portrait (1056x1584)"
+    width: 1056
+    height: 1584
+  - id: landscape_32
+    label: "3:2 Landscape (1584x1056)"
+    width: 1584
+    height: 1056
+  - id: portrait_916
+    label: "9:16 Portrait (928x1664)"
+    width: 928
+    height: 1664
+  - id: landscape_169
+    label: "16:9 Landscape (1664x928)"
+    width: 1664
+    height: 928
+
+bounds:
+  min_dimension: 512
+  max_dimension: 1664
+  dimension_step: 16
+  min_steps: 1
+  max_steps: 50
+  min_cfg: 1.0
+  max_cfg: 8.0
+  max_batch_size: 2
+  allowed_samplers:
+    - euler
+    - euler_ancestral
+  allowed_schedulers:
+    - simple
+    - normal
+
+bindings:
+  unet_name: {node: "1", input: unet_name}
+  clip_name: {node: "2", input: clip_name}
+  vae_name: {node: "3", input: vae_name}
+  positive: {node: "5", input: text}
+  negative: {node: "6", input: text}
+  width:
+    - {node: "7", input: width}
+  height:
+    - {node: "7", input: height}
+  batch_size: {node: "7", input: batch_size}
+  seed:
+    - {node: "8", input: seed}
+  steps:
+    - {node: "8", input: steps}
+  cfg:
+    - {node: "8", input: cfg}
+  sampler_name:
+    - {node: "8", input: sampler_name}
+  scheduler:
+    - {node: "8", input: scheduler}
+  filename_prefix: {node: "10", input: filename_prefix}
+  lora_model_node: "4"
+  sampler_model:
+    - {node: "8", input: model}
+  output_node: "10"

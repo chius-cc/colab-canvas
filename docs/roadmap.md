@@ -10,7 +10,7 @@
 
 - **Colab Gateway + 账号池（轮换）**：导入加密存储的 ADC 凭据；按优先级 + 余额底线选号；处理 412 / 400 错误；不做跨账号并发。
 - **单 Worker + 三层 Cost Guard**：FIFO 队列复用一台 GPU；`colab exec` 冷启动；单条 ControlMaster SSH 同时转发 8188 / 8189；控制面空闲计时 + VM Watchdog `runtime.unassign()` + 对账（不碰 `external` 会话）；Emergency Stop。
-- **Anima 工作流**：单个 `anima` 包，变体 `turbo` / `aesthetic`（`base` 仅管理员可见）；权重按需拉取；Batch 1–4；管理员登记的 LoRA。
+- **工作流包**：`anima`、`z-image-turbo`、`flux2`、`qwen-image`、`hires-fix`、`img2img`。每个包装有 manifest、API 图、参数绑定与 GPU 要求；新包锁定权重 revision/SHA256 与 ComfyUI commit。默认 GPU 为 L4，禁止回退 T4。
 - **存储**：WebP 缩略图 + Outbox + **本地盘主存储**。Drive 适配器代码仍在，P0-4 继续延期。
 - **鉴权与配额**：`AUTH_MODE=hybrid`；单次批量上限、每人排队上限 2、每日配额。
 - **GPU**：允许 `L4` / `A100` / `G4`。成员默认仅 L4。G4 为可授权档位。UI 禁止 T4。
@@ -87,7 +87,7 @@
 已定顺序如下。双语 README 与版本对齐属于文档步骤，不占用下列功能顺序。
 
 1. **一键部署脚本**（已落地：`scripts/deploy.sh`）。保持 loopback 绑定 `127.0.0.1:8000`，不得覆盖已有 `/data` 数据库。
-2. **更多工作流包**：Z-Image-Turbo、FLUX.2、Qwen-Image、Hires Fix、img2img。当前只有 `workflows/anima/`。新包必须锁权重与 ComfyUI commit，默认 GPU 仍不得回退 T4。
+2. **更多工作流包**（已落地）：Z-Image-Turbo、FLUX.2 Klein 4B、Qwen-Image、Hires Fix、img2img。权重 revision / SHA256 与 ComfyUI commit 写在各包 `manifest.yaml`。默认 GPU 仍为 L4，不得回退 T4。
 3. **LoRA 预缓存与预览图**。当前 `loras` 表无预览字段；API 仅登记 / 列出 / 删除；执行时按需下载。
 4. **按人 CU 估算报表**。当前只有账号余额轮询与每日出图配额。报表读取须遵守读隔离。
 5. **管理员网页导入自定义工作流**。当前 `GET /api/workflows` 只读磁盘 Registry。

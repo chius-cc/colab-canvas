@@ -27,6 +27,7 @@ import type {
   SetupRequest,
   UpdateAssistantConfigRequest,
   WorkerRecord,
+  SourceUpload,
   WorkflowManifest,
 } from "@/types/api";
 
@@ -133,6 +134,33 @@ export const authApi = {
 
 export const workflowsApi = {
   list: () => apiFetch<{ workflows: WorkflowManifest[] }>("/api/workflows"),
+};
+
+export const uploadsApi = {
+  create: async (file: File) => {
+    const resp = await fetch("/api/uploads", {
+      method: "POST",
+      headers: { "Content-Type": file.type || "image/png" },
+      body: file,
+      credentials: "same-origin",
+    });
+    const text = await resp.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
+    }
+    if (!resp.ok) {
+      throw new ApiError(
+        resp.status,
+        extractErrorMessage(parsed, `Request failed with HTTP ${resp.status}`)
+      );
+    }
+    return parsed as { upload: SourceUpload };
+  },
 };
 
 export const lorasApi = {

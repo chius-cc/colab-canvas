@@ -97,6 +97,7 @@ export interface WeightSpec {
   target_path: string;
   sha256: string;
   size_bytes: number;
+  revision?: string | null;
 }
 
 export interface VariantDefaults {
@@ -106,6 +107,10 @@ export interface VariantDefaults {
   scheduler: string;
   positive_prefix: string;
   negative_prompt: string;
+  denoise?: number;
+  hires_scale?: number;
+  hires_denoise?: number;
+  hires_steps?: number | null;
 }
 
 export interface VariantSpec {
@@ -132,6 +137,10 @@ export interface ParamBounds {
   min_cfg: number;
   max_cfg: number;
   max_batch_size: number;
+  min_denoise?: number;
+  max_denoise?: number;
+  min_hires_scale?: number;
+  max_hires_scale?: number;
   allowed_samplers: string[];
   allowed_schedulers: string[];
 }
@@ -145,6 +154,9 @@ export interface WorkflowManifest {
   prompt_hint: string;
   supports_loras: boolean;
   max_loras: number;
+  requires_source_image?: boolean;
+  supports_denoise?: boolean;
+  supports_hires?: boolean;
   shared_weights: WeightSpec[];
   default_variant: string;
   variants: Record<string, VariantSpec>;
@@ -211,6 +223,12 @@ export interface JobParams {
   loras?: StoredLoraMeta[];
   gpu_type: string;
   is_admin?: boolean;
+  denoise?: number | null;
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
+  hires_scale?: number | null;
+  hires_denoise?: number | null;
+  hires_steps?: number | null;
 }
 
 export interface CreateJobRequest {
@@ -228,6 +246,22 @@ export interface CreateJobRequest {
   seed?: number | null;
   lora_ids: LoraInput[];
   gpu_type: GpuTier;
+  denoise?: number | null;
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
+  hires_scale?: number | null;
+  hires_denoise?: number | null;
+  hires_steps?: number | null;
+}
+
+export interface SourceUpload {
+  id: string;
+  user_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  url: string;
+  created_at: string;
 }
 
 export interface JobRecord {
@@ -380,6 +414,12 @@ export interface StudioDraft {
   loras?: Array<{ id?: string; filename?: string; name?: string; strength: number }>;
   gpu_type?: string;
   sourceLabel?: string;
+  denoise?: number | null;
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
+  hires_scale?: number | null;
+  hires_denoise?: number | null;
+  hires_steps?: number | null;
 }
 
 export interface StudioContextSnapshot {
@@ -396,6 +436,8 @@ export interface StudioContextSnapshot {
   batch_size: number;
   gpu_type: GpuTier;
   loras: LoraInput[];
+  source_image_id?: string | null;
+  source_upload_id?: string | null;
 }
 
 export type SseConnectionState = "connecting" | "live" | "reconnecting" | "offline";

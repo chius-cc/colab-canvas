@@ -84,12 +84,22 @@ class Settings(BaseSettings):
         return self.canvas_data_dir / "originals"
 
     @property
+    def uploads_dir(self) -> Path:
+        return self.canvas_data_dir / "uploads"
+
+    @property
     def cf_access_configured(self) -> bool:
         return bool(self.cf_access_team_domain.strip() and self.cf_access_aud.strip())
 
     def ensure_data_dirs(self) -> None:
         self.canvas_data_dir.mkdir(parents=True, exist_ok=True)
-        for p in (self.run_dir, self.thumbs_dir, self.outbox_dir, self.originals_dir):
+        for p in (
+            self.run_dir,
+            self.thumbs_dir,
+            self.outbox_dir,
+            self.originals_dir,
+            self.uploads_dir,
+        ):
             p.mkdir(parents=True, exist_ok=True)
         for private_dir in (self.accounts_dir, self.ssh_dir):
             private_dir.mkdir(parents=True, exist_ok=True)

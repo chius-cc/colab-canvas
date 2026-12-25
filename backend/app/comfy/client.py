@@ -154,6 +154,22 @@ class ComfyClient:
         except httpx.HTTPError as exc:
             raise ComfyConnectionError(f"/view fetch failed: {exc}") from exc
 
+    async def upload_image(
+        self, filename: str, data: bytes, content_type: str = "image/png"
+    ) -> str:
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.post(
+                    f"{self.base_http_url}/upload/image",
+                    files={"image": (filename, data, content_type)},
+                    data={"overwrite": "true"},
+                )
+                resp.raise_for_status()
+                payload = resp.json()
+                return str(payload.get("name") or filename)
+        except httpx.HTTPError as exc:
+            raise ComfyConnectionError(f"upload_image failed: {exc}") from exc
+
     async def interrupt(self) -> None:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

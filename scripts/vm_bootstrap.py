@@ -56,13 +56,22 @@ if not os.path.exists(COMFY_DIR):
         ["git", "clone", "--depth", "1", "https://github.com/Comfy-Org/ComfyUI.git", COMFY_DIR],
         check=True,
     )
+current_commit = subprocess.check_output(
+    ["git", "-C", COMFY_DIR, "rev-parse", "HEAD"], text=True
+).strip()
+if current_commit != COMFY_COMMIT:
     fetch_res = subprocess.run(
         ["git", "-C", COMFY_DIR, "fetch", "--depth", "1", "origin", COMFY_COMMIT],
         capture_output=True,
         text=True,
     )
-    if fetch_res.returncode == 0:
-        subprocess.run(["git", "-C", COMFY_DIR, "checkout", COMFY_COMMIT], check=True)
+    if fetch_res.returncode != 0:
+        raise RuntimeError(
+            f"Failed to fetch ComfyUI commit {{COMFY_COMMIT}}: {{fetch_res.stderr}}"
+        )
+    subprocess.run(["git", "-C", COMFY_DIR, "checkout", COMFY_COMMIT], check=True)
+    if os.path.exists("/tmp/.comfy_deps_ready"):
+        os.unlink("/tmp/.comfy_deps_ready")
 
 if not os.path.exists("/tmp/.comfy_deps_ready"):
     skip_pkgs = {{"torch", "torchvision", "torchaudio", "xformers"}}
@@ -108,11 +117,14 @@ for w in cfg.get("weights", []):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     expected_sha = (w.get("sha256") or "").lower()
     if not (os.path.exists(dest) and (not expected_sha or _sha256_file(dest) == expected_sha)):
-        cached = hf_hub_download(
-            repo_id=w["repo_id"],
-            filename=w["repo_path"],
-            local_dir=STAGE_DIR,
-        )
+        download_kwargs = {{
+            "repo_id": w["repo_id"],
+            "filename": w["repo_path"],
+            "local_dir": STAGE_DIR,
+        }}
+        if w.get("revision"):
+            download_kwargs["revision"] = w["revision"]
+        cached = hf_hub_download(**download_kwargs)
         os.replace(cached, dest)
         if expected_sha:
             actual = _sha256_file(dest)
@@ -120,6 +132,7 @@ for w in cfg.get("weights", []):
                 os.unlink(dest)
                 raise RuntimeError(f"SHA256 mismatch for {{rel}}: {{actual}} != {{expected_sha}}")
     cached_files.append(rel)
+shutil.rmtree(STAGE_DIR, ignore_errors=True)
 timings["weights_seconds"] = round(time.monotonic() - t1, 2)
 
 # 3. Start Watchdog & ComfyUI headless if not already running
@@ -198,6 +211,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import urllib.request
 
 files = json.loads(base64.b64decode("{files_b64}").decode("utf-8"))
@@ -232,11 +246,14 @@ for item in files:
 
     stype = item["source_type"]
     if stype == "hf_repo":
-        cached = hf_hub_download(
-            repo_id=item["repo_id"],
-            filename=item["repo_path"],
-            local_dir=STAGE_DIR,
-        )
+        download_kwargs = {{
+            "repo_id": item["repo_id"],
+            "filename": item["repo_path"],
+            "local_dir": STAGE_DIR,
+        }}
+        if item.get("revision"):
+            download_kwargs["revision"] = item["revision"]
+        cached = hf_hub_download(**download_kwargs)
         os.replace(cached, dest)
     else:
         url = item["source_url"]
@@ -267,5 +284,6 @@ for item in files:
             raise RuntimeError(f"SHA256 mismatch for {{rel}}: {{actual}} != {{expected_sha}}")
     ensured.append(rel)
 
+shutil.rmtree(STAGE_DIR, ignore_errors=True)
 print("ENSURE_FILES_RESULT_JSON:" + json.dumps({{"ensured": ensured}}))
 """

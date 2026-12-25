@@ -1,0 +1,123 @@
+id: flux2
+name: FLUX.2
+description: FLUX.2 Klein 4B pack for L4-class GPUs, with distilled and undistilled variants
+comfyui_commit: "908b255d84823bcd8449ce149bdd1ef3706a6490"
+default_gpu: L4
+prompt_hint: "FLUX.2 Klein uses a Qwen3-4B encoder. Distilled runs at CFG 1.0; the undistilled variant uses CFG around 5."
+supports_loras: true
+max_loras: 4
+requires_source_image: false
+supports_denoise: false
+supports_hires: false
+
+shared_weights:
+  - repo_id: Comfy-Org/Flux-2-Klein-4B
+    repo_path: split_files/text_encoders/qwen_3_4b.safetensors
+    target_path: text_encoders/qwen_3_4b.safetensors
+    sha256: 6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a
+    size_bytes: 8044982048
+    revision: "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
+  - repo_id: Comfy-Org/Flux-2-Klein-4B
+    repo_path: split_files/vae/flux2-vae.safetensors
+    target_path: vae/flux2-vae.safetensors
+    sha256: 868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3
+    size_bytes: 336211292
+    revision: "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
+
+default_variant: klein
+variants:
+  klein:
+    label: FLUX.2 Klein 4B Distilled
+    description: Fast distilled Klein 4B (4 steps, CFG 1.0)
+    admin_only: false
+    clip_filename: qwen_3_4b.safetensors
+    vae_filename: flux2-vae.safetensors
+    weight:
+      repo_id: Comfy-Org/Flux-2-Klein-4B
+      repo_path: split_files/diffusion_models/flux-2-klein-4b.safetensors
+      target_path: diffusion_models/flux-2-klein-4b.safetensors
+      sha256: ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343
+      size_bytes: 7751105712
+      revision: "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
+    defaults:
+      steps: 4
+      cfg: 1.0
+      sampler_name: euler
+      scheduler: simple
+      negative_prompt: ""
+
+  klein_raw:
+    label: FLUX.2 Klein 4B Raw
+    description: Undistilled Klein 4B checkpoint (20 steps, CFG 5.0)
+    admin_only: false
+    clip_filename: qwen_3_4b.safetensors
+    vae_filename: flux2-vae.safetensors
+    weight:
+      repo_id: Comfy-Org/Flux-2-Klein-4B
+      repo_path: split_files/diffusion_models/flux-2-klein-base-4b.safetensors
+      target_path: diffusion_models/flux-2-klein-base-4b.safetensors
+      sha256: 9c5fed22b76baea749d88fc2abe3ad53245e7b21a0d353a762665eea00043b92
+      size_bytes: 7751105712
+      revision: "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965"
+    defaults:
+      steps: 20
+      cfg: 5.0
+      sampler_name: euler
+      scheduler: simple
+      negative_prompt: ""
+
+resolution_presets:
+  - id: square
+    label: "1:1 (1024x1024)"
+    width: 1024
+    height: 1024
+  - id: portrait_tall
+    label: "2:3 Portrait (832x1216)"
+    width: 832
+    height: 1216
+  - id: landscape_wide
+    label: "3:2 Landscape (1216x832)"
+    width: 1216
+    height: 832
+
+bounds:
+  min_dimension: 512
+  max_dimension: 1536
+  dimension_step: 64
+  min_steps: 1
+  max_steps: 40
+  min_cfg: 1.0
+  max_cfg: 8.0
+  max_batch_size: 2
+  allowed_samplers:
+    - euler
+  allowed_schedulers:
+    - simple
+
+bindings:
+  unet_name: {node: "1", input: unet_name}
+  clip_name: {node: "2", input: clip_name}
+  vae_name: {node: "3", input: vae_name}
+  positive: {node: "4", input: text}
+  negative: {node: "5", input: text}
+  width:
+    - {node: "6", input: width}
+    - {node: "9", input: width}
+  height:
+    - {node: "6", input: height}
+    - {node: "9", input: height}
+  batch_size: {node: "6", input: batch_size}
+  seed:
+    - {node: "7", input: noise_seed}
+  steps:
+    - {node: "9", input: steps}
+  cfg:
+    - {node: "10", input: cfg}
+  sampler_name:
+    - {node: "8", input: sampler_name}
+  scheduler: []
+  filename_prefix: {node: "13", input: filename_prefix}
+  lora_model_node: "1"
+  sampler_model:
+    - {node: "10", input: model}
+  output_node: "13"

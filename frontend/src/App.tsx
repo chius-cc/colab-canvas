@@ -538,9 +538,18 @@ export function App() {
     }
   }, [user?.id]);
 
+  const resolveRecipeWorkflow = useCallback(() => {
+    const preferredId = studioContext?.workflow_id;
+    const preferred =
+      preferredId != null
+        ? workflows.find((item) => item.id === preferredId)
+        : undefined;
+    return preferred ?? workflows[0];
+  }, [studioContext?.workflow_id, workflows]);
+
   const buildDraftFromRecipe = useCallback(
     (recipe: CanvasRecipe): StudioDraft => ({
-      workflow_id: workflows[0]?.id ?? "anima",
+      workflow_id: resolveRecipeWorkflow()?.id ?? "anima",
       variant: recipe.variant,
       prompt: recipe.prompt,
       negative_prompt: recipe.negative_prompt,
@@ -552,8 +561,10 @@ export function App() {
         id: l.id,
         strength: l.strength ?? 0.8,
       })),
+      source_image_id: studioContext?.source_image_id ?? null,
+      source_upload_id: studioContext?.source_upload_id ?? null,
     }),
-    [workflows]
+    [resolveRecipeWorkflow, studioContext?.source_image_id, studioContext?.source_upload_id]
   );
 
   const handleApplyRecipeFromChat = useCallback(
@@ -573,7 +584,7 @@ export function App() {
       recipe: CanvasRecipe
     ) => {
       if (!user) return;
-      const wf = workflows[0];
+      const wf = resolveRecipeWorkflow();
       const allowedGpus = sanitizeGpuTiers(user.allowed_gpus);
       const gpuType =
         studioContext?.gpu_type && allowedGpus.includes(studioContext.gpu_type)
@@ -607,9 +618,25 @@ export function App() {
           strength: Math.min(2, Math.max(-2, item.strength ?? 0.8)),
         }));
 
+      const needsSource = Boolean(wf?.requires_source_image);
+      const sourceImageId = studioContext?.source_image_id ?? null;
+      const sourceUploadId = studioContext?.source_upload_id ?? null;
+      if (needsSource && !sourceImageId && !sourceUploadId) {
+        setPendingDraft(buildDraftFromRecipe(recipe));
+        navigate("studio");
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? { ...m, error: dict.studio.errNoSourceImage }
+              : m
+          )
+        );
+        return;
+      }
+
       try {
         const res = await jobsApi.submit({
-          workflow_id: wf?.id ?? "anima",
+          workflow_id: wf?.id ?? resolveRecipeWorkflow()?.id ?? "anima",
           variant: validVar,
           prompt: recipe.prompt,
           negative_prompt: recipe.negative_prompt ?? null,
@@ -632,6 +659,8 @@ export function App() {
               : null,
           lora_ids: validLoraIds,
           gpu_type: gpuType,
+          source_image_id: needsSource ? sourceImageId : null,
+          source_upload_id: needsSource ? sourceUploadId : null,
         });
 
         setJobs((prev) => [
@@ -661,7 +690,17 @@ export function App() {
         );
       }
     },
-    [user, workflows, loras, refreshMe]
+    [
+      user,
+      workflows,
+      loras,
+      refreshMe,
+      resolveRecipeWorkflow,
+      studioContext,
+      buildDraftFromRecipe,
+      navigate,
+      dict.studio.errNoSourceImage,
+    ]
   );
 
   const openAssistantSettings = useCallback(() => {

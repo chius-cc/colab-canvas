@@ -146,6 +146,11 @@ class FakeComfyClient:
     async def system_stats(self) -> dict[str, Any]:
         return {"system": {"comfyui_version": "0.46.0"}}
 
+    async def upload_image(
+        self, filename: str, data: bytes, content_type: str = "image/png"
+    ) -> str:
+        return filename
+
     async def submit_prompt(self, graph: dict[str, Any], client_id: str) -> str:
         del client_id
         self.submitted_graphs.append(graph)

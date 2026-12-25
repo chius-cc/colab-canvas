@@ -2,7 +2,7 @@
 
 > **项目定位**：Bring Your Own Paid Colab Accounts — Self-Hosted AI Art Studio & Colab GPU Pool
 > **代码仓库**：`github.com/chius-cc/colab-canvas`
-> **文档状态**：v0.2.4 架构（对齐当前代码；Drive / P0-4 仍延期；成员读隔离已落地）
+> **文档状态**：v0.3.0 架构（对齐当前代码；Drive / P0-4 仍延期；成员读隔离已落地）
 
 ---
 
@@ -86,7 +86,7 @@ flowchart LR
   | `400` | 该账号无此卡权限 | 账号标记 `unsupported_gpus`，换下一个账号 |
   | `502/503/504` / 读超时 | 后端抖动 | 使用 `COLAB_ASSIGN_RETRIES`；**已决定默认保持 `4`**。路线图 P0-5 实测记录曾建议 `>=5`，不改代码默认值。 |
   - **禁止回退到 T4**（不支持原生 BF16，Anima 会极慢）；UI 与 API 均不提供 T4。
-  - **GPU 档位（v0.2.4）**：允许集合为 `L4` / `A100` / `G4`。成员默认仅 `L4`。管理员默认可使用三档，并可按用户授权。`G4` 是可授权档位，**没有**自动回退。`A100` 仅在请求 `L4` 且管理员打开 `ALLOW_A100_FALLBACK` 时可作为回退。
+  - **GPU 档位（v0.3.0）**：允许集合为 `L4` / `A100` / `G4`。成员默认仅 `L4`。管理员默认可使用三档，并可按用户授权。`G4` 是可授权档位，**没有**自动回退。`A100` 仅在请求 `L4` 且管理员打开 `ALLOW_A100_FALLBACK` 时可作为回退。
 
 ### 3.2 Worker Manager & Cost Guard（按需启停与三层防烧钱）
 
@@ -182,7 +182,7 @@ workflows/<id>/
 
 ### 3.6 Frontend 架构与视觉规范
 
-- **技术栈**：React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/ui（Radix）+ Lucide；构建产物由 FastAPI 托管（`/assets` + SPA fallback）。前端包版本与后端同为 `0.2.4`。
+- **技术栈**：React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/ui（Radix）+ Lucide；构建产物由 FastAPI 托管（`/assets` + SPA fallback）。前端包版本与后端同为 `0.3.0`。
 - **视觉（现代极简工具风 × 轻日系柔色画室感）**：浅暖纸底、白卡片、1px 细线、深墨灰文字、低饱和点缀色；以作品为视觉中心。
 - **双语**：界面提供中文 / 英文切换。
 - **导航**：绘图 / AI 对话 / 图库 / 管理或个人中心。
@@ -291,8 +291,8 @@ colab-canvas/
 │   │   ├── security/       # Fernet 凭据加解密
 │   │   └── api/            # REST + SSE
 │   ├── tests/
-│   └── pyproject.toml      # 锁定 google-colab-cli==0.8.0，版本 0.2.4
-├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui，package.json 版本 0.2.4
+│   └── pyproject.toml      # 锁定 google-colab-cli==0.8.0，版本 0.3.0
+├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui，package.json 版本 0.3.0
 ├── workflows/              # anima、z-image-turbo、flux2、qwen-image、hires-fix、img2img
 ├── scripts/
 │   ├── deploy.sh           # 一键本地部署；loopback 绑定；保留已有数据

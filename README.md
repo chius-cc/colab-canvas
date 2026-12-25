@@ -18,7 +18,7 @@ Self-hosted AI art studio that borrows GPU time from **your own paid Google Cola
 
 </div>
 
-Current documented release: **v0.2.4**.
+Current documented release: **v0.3.0**.
 
 > [!WARNING]
 > **Use only your own paid Colab subscription.** Every Colab account imported into this app must belong to the person deploying or using it, and must be a paid Colab plan. Do not pool other people's accounts, and do not use multiple accounts to evade resource limits.

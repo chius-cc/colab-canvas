@@ -1,10 +1,10 @@
 # `colab-canvas` 开发路线图
 
-> 文档状态：对齐 **v0.2.4**。Phase 0 实测已回填；Phase 1 代码侧能力已落地。架构细节见 [architecture.md](./architecture.md)。
+> 文档状态：对齐 **v0.3.0**。Phase 0 实测已回填；Phase 1 代码侧能力已落地。架构细节见 [architecture.md](./architecture.md)。
 
 ---
 
-## 1. 当前版本边界（v0.2.4）
+## 1. 当前版本边界（v0.3.0）
 
 ### 已落地
 

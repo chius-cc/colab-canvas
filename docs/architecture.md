@@ -283,6 +283,7 @@ colab-canvas/
 ├── frontend/               # React + Vite + Tailwind v4 + shadcn/ui，package.json 版本 0.2.4
 ├── workflows/anima/
 ├── scripts/
+│   ├── deploy.sh           # 一键本地部署；loopback 绑定；保留已有数据
 │   ├── vm_bootstrap.py     # 经 colab exec 在 kernel 内执行
 │   └── vm_watchdog.py      # 心跳 + runtime.unassign 保底
 ├── spike/                  # Phase 0 验证脚本（不进生产镜像）
@@ -294,7 +295,7 @@ colab-canvas/
 
 - **镜像**：多阶段构建（Node 构建前端 → Python 3.12 slim 运行），内含 `openssh-client`；以非 root 用户运行；数据卷 `/data`。发布 `linux/amd64` + `linux/arm64`。
 - **持久化**：单卷 `/data`（`canvas.db`、`accounts/<id>/home/`、`ssh/`、`run/`、`thumbs/`、`outbox/`、`originals/`）。备份只需打包 `/data`。**禁止覆盖已有数据库。**
-- **编排**：`colab-canvas` + 可选 `cloudflared` sidecar；宿主机端口绑定 `127.0.0.1:8000`。当前没有独立的一键安装脚本。
+- **编排**：`colab-canvas` + 可选 `cloudflared` sidecar；宿主机端口绑定 `127.0.0.1:8000`。本地一键部署使用 `scripts/deploy.sh`，沿用现有 Dockerfile 与 Compose，并保留已有 `/data`。
 
 ---
 

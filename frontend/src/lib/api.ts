@@ -163,6 +163,31 @@ export const uploadsApi = {
   },
 };
 
+async function apiFetchBinary<T>(path: string, file: File): Promise<T> {
+  const resp = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": file.type || "image/png" },
+    body: file,
+    credentials: "same-origin",
+  });
+  const text = await resp.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+  if (!resp.ok) {
+    throw new ApiError(
+      resp.status,
+      extractErrorMessage(parsed, `Request failed with HTTP ${resp.status}`)
+    );
+  }
+  return parsed as T;
+}
+
 export const lorasApi = {
   list: () => apiFetch<{ loras: LoraRecord[] }>("/api/loras"),
   create: (body: CreateLoraRequest) =>
@@ -170,6 +195,16 @@ export const lorasApi = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  uploadPreview: (loraId: string, file: File) =>
+    apiFetchBinary<{ lora: LoraRecord }>(
+      `/api/loras/${encodeURIComponent(loraId)}/preview`,
+      file
+    ),
+  precache: (loraId: string) =>
+    apiFetch<{ lora: LoraRecord }>(
+      `/api/loras/${encodeURIComponent(loraId)}/precache`,
+      { method: "POST" }
+    ),
   remove: (loraId: string) =>
     apiFetch<{ ok: boolean }>(`/api/loras/${encodeURIComponent(loraId)}`, {
       method: "DELETE",

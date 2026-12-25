@@ -141,6 +141,8 @@ export function PoolAdminView({
   const [loraWeight, setLoraWeight] = useState(0.8);
   const [loraTriggers, setLoraTriggers] = useState("");
   const [loraSha256, setLoraSha256] = useState("");
+  const [loraPreviewFile, setLoraPreviewFile] = useState<File | null>(null);
+  const [loraPreviewInputKey, setLoraPreviewInputKey] = useState(0);
 
   // Admin: AI Assistant configuration
   const [aiEnabled, setAiEnabled] = useState(false);
@@ -484,7 +486,7 @@ export function PoolAdminView({
     setBannerError(null);
     setBusyAction("create-lora");
     try {
-      await lorasApi.create({
+      const created = await lorasApi.create({
         name: loraName.trim(),
         source_type: loraSourceType,
         source_url: loraSourceUrl.trim(),
@@ -493,14 +495,32 @@ export function PoolAdminView({
         trigger_words: loraTriggers.trim(),
         sha256: loraSha256.trim() ? loraSha256.trim() : null,
       });
+      if (loraPreviewFile) {
+        await lorasApi.uploadPreview(created.lora.id, loraPreviewFile);
+      }
       setLoraName("");
       setLoraSourceUrl("");
       setLoraFilename("");
       setLoraTriggers("");
       setLoraSha256("");
+      setLoraPreviewFile(null);
+      setLoraPreviewInputKey((n) => n + 1);
       await onLorasChanged();
     } catch (err) {
       setBannerError(err instanceof ApiError ? err.detail : "Register failed");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePrecacheLora = async (loraId: string) => {
+    setBannerError(null);
+    setBusyAction(`precache-lora:${loraId}`);
+    try {
+      await lorasApi.precache(loraId);
+      await onLorasChanged();
+    } catch (err) {
+      setBannerError(err instanceof ApiError ? err.detail : "Pre-cache failed");
     } finally {
       setBusyAction(null);
     }
@@ -1219,6 +1239,21 @@ export function PoolAdminView({
                     />
                   </div>
                 </div>
+                <div className="space-y-1">
+                  <Label htmlFor="lora-preview">{dict.pool.loraPreview}</Label>
+                  <Input
+                    key={loraPreviewInputKey}
+                    id="lora-preview"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) =>
+                      setLoraPreviewFile(e.target.files?.[0] ?? null)
+                    }
+                  />
+                  <p className="text-[11px] text-[#62666F]">
+                    {dict.pool.loraPreviewHint}
+                  </p>
+                </div>
                 <Button
                   type="submit"
                   size="sm"
@@ -1244,42 +1279,77 @@ export function PoolAdminView({
                         key={l.id}
                         className="flex items-center justify-between gap-3 px-4 py-3"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-semibold text-[#1A1D24]">
-                              {l.name}
-                            </span>
-                            <Badge variant="slate" className="uppercase text-[10px]">
-                              {l.source_type}
-                            </Badge>
-                            <span className="font-mono text-[11px] text-[#62666F] tabular-nums">
-                              w={l.default_weight}
-                            </span>
-                            {l.size_bytes && (
-                              <span className="font-mono text-[10px] text-[#62666F]">
-                                {formatBytes(l.size_bytes)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[11px] text-[#4A4E58]">
-                            {l.filename}
-                          </div>
-                          {l.trigger_words && (
-                            <div className="mt-0.5 truncate text-[11px] text-[#62666F]">
-                              {l.trigger_words}
+                        <div className="flex min-w-0 items-center gap-3">
+                          {l.preview_url ? (
+                            <img
+                              src={l.preview_url}
+                              alt={dict.pool.loraPreviewAlt}
+                              className="h-12 w-12 shrink-0 rounded-md border border-[#E5E0D6] object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-dashed border-[#E5E0D6] text-[10px] text-[#62666F]">
+                              LoRA
                             </div>
                           )}
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-[#1A1D24]">
+                                {l.name}
+                              </span>
+                              <Badge variant="slate" className="uppercase text-[10px]">
+                                {l.source_type}
+                              </Badge>
+                              <span className="font-mono text-[11px] text-[#62666F] tabular-nums">
+                                w={l.default_weight}
+                              </span>
+                              {l.size_bytes && (
+                                <span className="font-mono text-[10px] text-[#62666F]">
+                                  {formatBytes(l.size_bytes)}
+                                </span>
+                              )}
+                              <Badge variant="slate" className="text-[10px]">
+                                {l.cache_status === "cached"
+                                  ? dict.pool.loraCacheCached
+                                  : l.cache_status === "pending"
+                                    ? dict.pool.loraCachePending
+                                    : l.cache_status === "error"
+                                      ? dict.pool.loraCacheError
+                                      : dict.pool.loraCacheNone}
+                              </Badge>
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-[#4A4E58]">
+                              {l.filename}
+                            </div>
+                            {l.trigger_words && (
+                              <div className="mt-0.5 truncate text-[11px] text-[#62666F]">
+                                {l.trigger_words}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <Button
-                          variant="destructiveOutline"
-                          size="sm"
-                          disabled={busyAction === `del-lora:${l.id}`}
-                          onClick={() => void handleDeleteLora(l.id)}
-                          className="h-7 px-2.5 text-[11px] shrink-0"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          {dict.app.delete}
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={busyAction === `precache-lora:${l.id}`}
+                            onClick={() => void handlePrecacheLora(l.id)}
+                            className="h-7 px-2.5 text-[11px]"
+                          >
+                            {busyAction === `precache-lora:${l.id}`
+                              ? dict.pool.loraPrecaching
+                              : dict.pool.loraPrecache}
+                          </Button>
+                          <Button
+                            variant="destructiveOutline"
+                            size="sm"
+                            disabled={busyAction === `del-lora:${l.id}`}
+                            onClick={() => void handleDeleteLora(l.id)}
+                            className="h-7 px-2.5 text-[11px] shrink-0"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            {dict.app.delete}
+                          </Button>
+                        </div>
                       </li>
                     ))}
                   </ul>

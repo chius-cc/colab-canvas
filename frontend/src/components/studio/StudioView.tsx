@@ -1796,9 +1796,18 @@ export function StudioView({
                             className="rounded-md border border-[#E5E0D6] bg-[#FFFFFF] p-2.5 space-y-1.5"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="truncate text-xs font-medium text-[#1A1D24]">
-                                {meta.name}
-                              </span>
+                              <div className="flex min-w-0 items-center gap-2">
+                                {meta.preview_url ? (
+                                  <img
+                                    src={meta.preview_url}
+                                    alt={dict.studio.loraPreviewAlt}
+                                    className="h-8 w-8 shrink-0 rounded border border-[#E5E0D6] object-cover"
+                                  />
+                                ) : null}
+                                <span className="truncate text-xs font-medium text-[#1A1D24]">
+                                  {meta.name}
+                                </span>
+                              </div>
                               <div className="flex items-center gap-2 shrink-0">
                                 <span className="font-mono text-xs tabular-nums">
                                   {sel.strength.toFixed(2)}

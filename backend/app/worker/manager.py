@@ -121,9 +121,12 @@ class WorkerManager:
         self._active_job_id: str | None = None
         self._job_stages: dict[str, dict[str, str]] = {}
         self._worker_lock = asyncio.Lock()
+        self._kernel_lock = asyncio.Lock()
         self._queue_event = asyncio.Event()
         self._stop_event = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
+        self._precache_task: asyncio.Task[None] | None = None
+        self._precache_active = False
 
     def get_job_stage(self, job_id: str) -> tuple[str | None, str | None]:
         entry = self._job_stages.get(job_id)
@@ -181,9 +184,15 @@ class WorkerManager:
         self._queue_event.set()
         for task in self._tasks:
             task.cancel()
+        if self._precache_task is not None:
+            self._precache_task.cancel()
         for task in self._tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        if self._precache_task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._precache_task
+            self._precache_task = None
         self._tasks.clear()
         if self._active is not None:
             with contextlib.suppress(Exception):
@@ -195,6 +204,7 @@ class WorkerManager:
                 active_managed_endpoints=set(),
                 cleanup_unowned_managed=True,
             )
+            await self.reset_stale_precache_if_no_worker()
             await self.account_pool.refresh_balances()
 
         while not self._stop_event.is_set():
@@ -240,6 +250,7 @@ class WorkerManager:
                         active_managed_endpoints=self.active_managed_endpoints,
                         cleanup_unowned_managed=False,
                     )
+                    await self.reset_stale_precache_if_no_worker()
                 last_reconcile = now
 
             if now - last_balance >= bal_interval:
@@ -280,9 +291,15 @@ class WorkerManager:
             if qrow and int(qrow["cnt"]) > 0:
                 return
 
+            if self._precache_active or self._kernel_lock.locked():
+                return
+
             idle_for = time.monotonic() - worker.last_activity_monotonic
             if idle_for >= self.settings.worker_idle_timeout_seconds:
                 await self._teardown_active_worker_unlocked(reason="idle_timeout")
+                return
+
+        self.schedule_lora_precache()
 
     async def _teardown_active_worker_unlocked(self, *, reason: str) -> None:
         worker = self._active
@@ -297,6 +314,13 @@ class WorkerManager:
         await self.db.execute(
             "UPDATE workers SET status = 'stopped', stopped_at = ? WHERE id = ?",
             (datetime.now(UTC).isoformat(), worker.worker_id),
+        )
+        await self.db.execute(
+            """
+            UPDATE loras
+            SET cache_status = 'pending', cached_at = NULL
+            WHERE precache = 1 AND cache_status = 'cached'
+            """
         )
         await self.events.publish(
             "worker.updated",
@@ -471,11 +495,14 @@ class WorkerManager:
                 wd_src,
             )
             boot_bytes = sum(int(item.get("size_bytes") or 0) for item in weights)
-            await self.gateway.exec_in_kernel(
-                sess,
-                boot_code,
-                timeout=weight_sync_timeout_seconds(boot_bytes, minimum=_BOOTSTRAP_TIMEOUT_MIN),
-            )
+            async with self._kernel_lock:
+                await self.gateway.exec_in_kernel(
+                    sess,
+                    boot_code,
+                    timeout=weight_sync_timeout_seconds(
+                        boot_bytes, minimum=_BOOTSTRAP_TIMEOUT_MIN
+                    ),
+                )
 
             await self._set_job_stage(
                 job_id,
@@ -564,7 +591,8 @@ class WorkerManager:
                         pass
                 if self._active is not None:
                     try:
-                        return await self._reconnect_active_worker()
+                        worker = await self._reconnect_active_worker()
+                        return worker
                     except Exception:
                         await self._teardown_active_worker_unlocked(reason="unhealthy")
 
@@ -577,6 +605,180 @@ class WorkerManager:
             )
             self._active = worker
             return worker
+
+    def _lora_file_spec(self, lr: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "source_type": lr["source_type"],
+            "source_url": lr["source_url"],
+            "target_path": f"loras/{lr['filename']}",
+            "sha256": lr.get("sha256"),
+            "max_bytes": lr.get("size_bytes"),
+            "size_bytes": lr.get("size_bytes"),
+        }
+
+    async def _download_files_to_worker(
+        self,
+        worker: ManagedWorkerState,
+        required_files: list[dict[str, Any]],
+    ) -> None:
+        if not required_files:
+            return
+        vm_boot = _load_vm_bootstrap_module(self.settings.scripts_dir)
+        code = vm_boot.render_ensure_files_code(
+            required_files, civitai_token=self.settings.civitai_api_token
+        )
+        timeout = weight_sync_timeout_seconds(
+            _required_files_bytes(required_files),
+            minimum=_ENSURE_FILES_TIMEOUT_MIN,
+        )
+        async with self._kernel_lock:
+            await self.gateway.exec_in_kernel(worker.session, code, timeout=timeout)
+        for item in required_files:
+            worker.cached_files.add(item["target_path"])
+        await self.db.execute(
+            "UPDATE workers SET cached_files = ? WHERE id = ?",
+            (json.dumps(sorted(worker.cached_files)), worker.worker_id),
+        )
+
+    async def _mark_lora_cache(
+        self,
+        lora_id: str,
+        *,
+        status: str,
+        error: str | None = None,
+    ) -> None:
+        cached_at = datetime.now(UTC).isoformat() if status == "cached" else None
+        await self.db.execute(
+            """
+            UPDATE loras
+            SET cache_status = ?, cached_at = ?, cache_error = ?
+            WHERE id = ?
+            """,
+            (status, cached_at, error, lora_id),
+        )
+
+    async def _download_loras_to_worker(
+        self,
+        worker: ManagedWorkerState,
+        lora_rows: list[dict[str, Any]],
+    ) -> None:
+        missing: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        for lr in lora_rows:
+            spec = self._lora_file_spec(lr)
+            if spec["target_path"] in worker.cached_files:
+                if int(lr.get("precache") or 0) == 1:
+                    await self._mark_lora_cache(str(lr["id"]), status="cached")
+                continue
+            missing.append((lr, spec))
+        if not missing:
+            return
+        try:
+            await self._download_files_to_worker(worker, [spec for _lr, spec in missing])
+        except Exception as exc:
+            for lr, _spec in missing:
+                if int(lr.get("precache") or 0) == 1:
+                    await self._mark_lora_cache(
+                        str(lr["id"]), status="error", error=str(exc)[:500]
+                    )
+            raise
+        for lr, _spec in missing:
+            if int(lr.get("precache") or 0) == 1:
+                await self._mark_lora_cache(str(lr["id"]), status="cached")
+
+    async def _precache_requested_loras_unlocked(self, worker: ManagedWorkerState) -> None:
+        rows = await self.db.fetchall(
+            """
+            SELECT * FROM loras
+            WHERE precache = 1 AND cache_status IN ('pending', 'cached')
+            ORDER BY created_at ASC
+            """
+        )
+        pending = [
+            dict(row)
+            for row in rows
+            if f"loras/{row['filename']}" not in worker.cached_files
+            or str(row["cache_status"]) != "cached"
+        ]
+        if not pending:
+            return
+        try:
+            await self._download_loras_to_worker(worker, pending)
+        except Exception:
+            # Keep the on-demand job path as fallback if a later cache miss happens.
+            return
+
+    def schedule_lora_precache(self) -> None:
+        if self._precache_task is not None and not self._precache_task.done():
+            return
+        self._precache_task = asyncio.create_task(
+            self._run_lora_precache_once(), name="lora-precache"
+        )
+
+    async def wait_for_precache(self) -> None:
+        task = self._precache_task
+        if task is not None:
+            await task
+
+    async def reset_stale_precache_if_no_worker(self) -> None:
+        row = await self.db.fetchone(
+            """
+            SELECT COUNT(*) AS cnt FROM workers
+            WHERE status IN ('assigning', 'bootstrapping', 'ready', 'stopping')
+            """
+        )
+        if row is not None and int(row["cnt"]) > 0:
+            return
+        if self._active is not None:
+            self._active = None
+        await self.db.execute(
+            """
+            UPDATE loras
+            SET cache_status = 'pending', cached_at = NULL
+            WHERE precache = 1 AND cache_status = 'cached'
+            """
+        )
+
+    async def _run_lora_precache_once(self) -> None:
+        async with self._worker_lock:
+            worker = self._active
+            if worker is None or self._active_job_id is not None:
+                return
+            qrow = await self.db.fetchone(
+                "SELECT COUNT(*) AS cnt FROM jobs WHERE status IN ('queued', 'booting', 'running')"
+            )
+            if qrow and int(qrow["cnt"]) > 0:
+                return
+            if not worker.tunnel.is_alive():
+                return
+            self._precache_active = True
+            worker.last_activity_monotonic = time.monotonic()
+        try:
+            if self._active is not worker or self._active_job_id is not None:
+                return
+            await self._precache_requested_loras_unlocked(worker)
+        finally:
+            self._precache_active = False
+            if self._active is worker:
+                worker.last_activity_monotonic = time.monotonic()
+
+    async def request_lora_precache(self, lora_id: str) -> Any:
+        row = await self.db.fetchone("SELECT * FROM loras WHERE id = ?", (lora_id,))
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="LoRA not found"
+            )
+        await self.db.execute(
+            """
+            UPDATE loras
+            SET precache = 1, cache_status = 'pending', cache_error = NULL
+            WHERE id = ?
+            """,
+            (lora_id,),
+        )
+        updated = await self.db.fetchone("SELECT * FROM loras WHERE id = ?", (lora_id,))
+        assert updated is not None
+        self.schedule_lora_precache()
+        return updated
 
     async def _ensure_job_files_on_vm(
         self,
@@ -607,20 +809,14 @@ class WorkerManager:
                 )
 
         for lr in lora_rows:
-            rel_target = f"loras/{lr['filename']}"
-            if rel_target not in worker.cached_files:
-                required_files.append(
-                    {
-                        "source_type": lr["source_type"],
-                        "source_url": lr["source_url"],
-                        "target_path": rel_target,
-                        "sha256": lr.get("sha256"),
-                        "max_bytes": lr.get("size_bytes"),
-                        "size_bytes": lr.get("size_bytes"),
-                    }
-                )
+            spec = self._lora_file_spec(lr)
+            if spec["target_path"] not in worker.cached_files:
+                required_files.append(spec)
 
         if not required_files:
+            for lr in lora_rows:
+                if int(lr.get("precache") or 0) == 1:
+                    await self._mark_lora_cache(str(lr["id"]), status="cached")
             return
 
         if job_id and user_id:
@@ -631,21 +827,10 @@ class WorkerManager:
                 stage="loading_files",
                 detail="正在同步模型与 LoRA 权重…",
             )
-        vm_boot = _load_vm_bootstrap_module(self.settings.scripts_dir)
-        code = vm_boot.render_ensure_files_code(
-            required_files, civitai_token=self.settings.civitai_api_token
-        )
-        timeout = weight_sync_timeout_seconds(
-            _required_files_bytes(required_files),
-            minimum=_ENSURE_FILES_TIMEOUT_MIN,
-        )
-        await self.gateway.exec_in_kernel(worker.session, code, timeout=timeout)
-        for item in required_files:
-            worker.cached_files.add(item["target_path"])
-        await self.db.execute(
-            "UPDATE workers SET cached_files = ? WHERE id = ?",
-            (json.dumps(sorted(worker.cached_files)), worker.worker_id),
-        )
+        await self._download_files_to_worker(worker, required_files)
+        for lr in lora_rows:
+            if int(lr.get("precache") or 0) == 1:
+                await self._mark_lora_cache(str(lr["id"]), status="cached")
 
     async def _prepare_source_image(
         self,
@@ -945,6 +1130,7 @@ class WorkerManager:
         finally:
             self._active_job_id = None
             self._job_stages.pop(job_id, None)
+            self.schedule_lora_precache()
 
     async def emergency_stop_worker(self, worker_id: str) -> dict[str, Any]:
         row = await self.db.fetchone("SELECT * FROM workers WHERE id = ?", (worker_id,))
@@ -968,6 +1154,7 @@ class WorkerManager:
                     "UPDATE workers SET status = 'stopped', stopped_at = ? WHERE id = ?",
                     (datetime.now(UTC).isoformat(), worker_id),
                 )
+                await self.reset_stale_precache_if_no_worker()
                 await self.events.publish(
                     "worker.updated",
                     {"worker_id": worker_id, "status": "stopped", "reason": "emergency_stop"},

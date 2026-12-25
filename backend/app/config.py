@@ -88,6 +88,10 @@ class Settings(BaseSettings):
         return self.canvas_data_dir / "uploads"
 
     @property
+    def lora_previews_dir(self) -> Path:
+        return self.canvas_data_dir / "lora_previews"
+
+    @property
     def cf_access_configured(self) -> bool:
         return bool(self.cf_access_team_domain.strip() and self.cf_access_aud.strip())
 
@@ -99,6 +103,7 @@ class Settings(BaseSettings):
             self.outbox_dir,
             self.originals_dir,
             self.uploads_dir,
+            self.lora_previews_dir,
         ):
             p.mkdir(parents=True, exist_ok=True)
         for private_dir in (self.accounts_dir, self.ssh_dir):

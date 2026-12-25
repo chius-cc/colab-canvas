@@ -18,6 +18,7 @@ import {
   Upload,
   UserCog,
   Users,
+  Gauge,
 } from "lucide-react";
 import { interpolate, useI18n } from "@/i18n";
 import { adminApi, ApiError, assistantApi, lorasApi, poolApi } from "@/lib/api";
@@ -63,8 +64,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { AccountView } from "@/components/account/AccountView";
+import { UsageReportView } from "@/components/usage/UsageReportView";
 
-export type ConsoleTab = "compute" | "assistant" | "loras" | "access" | "account";
+export type ConsoleTab = "compute" | "assistant" | "loras" | "access" | "usage" | "account";
 
 interface PoolAdminViewProps {
   user: AuthUser;
@@ -597,6 +599,10 @@ export function PoolAdminView({
                 <TabsTrigger value="access">
                   <Users className="h-3.5 w-3.5" />
                   {dict.pool.tabs.access}
+                </TabsTrigger>
+                <TabsTrigger value="usage">
+                  <Gauge className="h-3.5 w-3.5" />
+                  {dict.pool.tabs.usage}
                 </TabsTrigger>
                 <TabsTrigger value="account">
                   <UserCog className="h-3.5 w-3.5" />
@@ -1671,6 +1677,12 @@ export function PoolAdminView({
                 </div>
               </section>
             </div>
+          </TabsContent>
+        )}
+
+        {isAdmin && (
+          <TabsContent value="usage">
+            <UsageReportView user={user} adminTable />
           </TabsContent>
         )}
 

@@ -462,8 +462,12 @@ class WorkerManager:
             ),
         )
         await self.db.execute(
-            "UPDATE jobs SET worker_id = ?, status = 'booting' WHERE id = ?",
-            (worker_id, job_id),
+            """
+            UPDATE jobs
+            SET worker_id = ?, status = 'booting', started_at = COALESCE(started_at, ?)
+            WHERE id = ?
+            """,
+            (worker_id, datetime.now(UTC).isoformat(), job_id),
         )
         await self.events.publish(
             "worker.updated",
@@ -910,7 +914,7 @@ class WorkerManager:
                 await self.db.execute(
                     """
                     UPDATE jobs
-                    SET status = 'queued', worker_id = NULL
+                    SET status = 'queued', worker_id = NULL, started_at = NULL
                     WHERE id = ? AND status = 'booting'
                     """,
                     (job_id,),
@@ -927,6 +931,15 @@ class WorkerManager:
                     user_id=user_id,
                 )
                 return False
+
+            await self.db.execute(
+                """
+                UPDATE jobs
+                SET worker_id = ?, started_at = COALESCE(started_at, ?)
+                WHERE id = ? AND status = 'booting'
+                """,
+                (worker.worker_id, datetime.now(UTC).isoformat(), job_id),
+            )
 
             # Confirm job wasn't cancelled while bootstrapping
             fresh_job = await self.db.fetchone("SELECT status FROM jobs WHERE id = ?", (job_id,))

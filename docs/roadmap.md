@@ -89,7 +89,7 @@
 1. **一键部署脚本**（已落地：`scripts/deploy.sh`）。保持 loopback 绑定 `127.0.0.1:8000`，不得覆盖已有 `/data` 数据库。
 2. **更多工作流包**（已落地）：Z-Image-Turbo、FLUX.2 Klein 4B、Qwen-Image、Hires Fix、img2img。权重 revision / SHA256 与 ComfyUI commit 写在各包 `manifest.yaml`。默认 GPU 仍为 L4，不得回退 T4。
 3. **LoRA 预缓存与预览图**（已落地）。管理员登记时可上传预览图；列表返回预览。管理员可请求预缓存：有受管 Worker 时提前下载权重，没有 Worker 时记为 pending，等下一台受管 Worker 就绪后再下。预缓存不新开 Colab 会话。任务执行仍按需下载，作为缓存未命中回退。
-4. **按人 CU 估算报表**。当前只有账号余额轮询与每日出图配额。报表读取须遵守读隔离。
+4. **按人 CU 估算报表**（已落地）。`GET /api/usage` 按任务 GPU 占用时长与档位小时费率估算用量。成员只能读自己的报表；管理员可读全部。个人中心与管理台展示双语报表。
 5. **管理员网页导入自定义工作流**。当前 `GET /api/workflows` 只读磁盘 Registry。
 6. **runtime proxy 替代 SSH 的可行性调研**。仅调研，不替换现有 ControlMaster；任何 Colab 调用仍只能经过 `backend/app/colab/gateway.py`。
 

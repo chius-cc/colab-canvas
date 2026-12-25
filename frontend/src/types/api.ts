@@ -407,6 +407,36 @@ export interface PatchUserRequest {
   allowed_gpus?: GpuTier[];
 }
 
+export interface UsageGpuBucket {
+  job_count: number;
+  gpu_seconds: number;
+  estimated_cu: number;
+}
+
+export interface UsageUserRow {
+  user_id: string;
+  username: string;
+  role: UserRole;
+  job_count: number;
+  image_count: number;
+  gpu_seconds: number;
+  estimated_cu: number;
+  by_gpu: Record<string, UsageGpuBucket>;
+}
+
+export interface UsageReport {
+  scope: "self" | "all" | "user";
+  generated_at: string;
+  rates_cu_per_hour: Record<string, number>;
+  totals: {
+    job_count: number;
+    image_count: number;
+    gpu_seconds: number;
+    estimated_cu: number;
+  };
+  users: UsageUserRow[];
+}
+
 export interface StudioDraft {
   workflow_id?: string;
   variant?: string;

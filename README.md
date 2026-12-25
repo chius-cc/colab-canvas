@@ -32,6 +32,7 @@ Current documented release: **v0.2.4**.
 - **Workflow packs**: Anima (`turbo` / `aesthetic`, admin-only `base`), Z-Image-Turbo, FLUX.2 Klein 4B, Qwen-Image, Hires Fix, and img2img. Each pack pins Hugging Face repo, filename, SHA256, revision when published, and a ComfyUI commit. Batch 1–4 and admin-registered LoRAs stay available where the pack allows them.
 - **LoRA previews and pre-cache**: admins can register a LoRA with an optional preview image. Listing returns that preview when one exists. Admins can pre-cache weights onto a running managed worker before a job needs them; job execution still downloads a LoRA on demand if the worker cache misses. Pre-cache never starts a new Colab session.
 - **Bilingual UI**: Chinese and English, plus an OpenAI-compatible assistant and a member account page.
+- **Per-user CU estimates**: members can read only their own estimated CU usage. Admins can read every user's estimate. The report uses GPU occupancy time and published tier rates; it is not an invoice.
 - **GPU tiers**: members default to **L4 only**. Admins may grant **A100** or **G4**. **T4 is never offered in the UI.**
 - **Local-disk primary storage**: thumbnails, originals, SQLite, and the outbox live on the data volume. Google Drive remains deferred.
 
@@ -100,7 +101,7 @@ Do not commit real secrets, account credentials, or deployment host details.
 
 ## Isolation
 
-**Members can read only their own jobs, prompts, gallery thumbnails, and originals.** Listing jobs or images, opening a job by id, and fetching another member's thumbnail or original are rejected. Admins still see everything.
+**Members can read only their own jobs, prompts, gallery thumbnails, originals, and CU usage.** Listing jobs or images, opening a job by id, fetching another member's thumbnail or original, and reading another member's CU report are rejected. Admins still see everything.
 
 **Write isolation stays in place.** Cancel, favorite, and delete still require the owner or an admin.
 
